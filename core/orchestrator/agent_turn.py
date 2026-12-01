@@ -36,7 +36,7 @@ async def _ask(
     key_index: int | None = None,
     rebuild_on_rate_limit: Callable[[], Awaitable[tuple[InMemoryRunner, str, int]]] | None = None,
 ) -> tuple[str, InMemoryRunner, str, int | None]:
-    """Send a message to an agent and collect its response.
+    """Send a message to an agent and collect its final visible response.
 
     Includes:
     - Retry with exponential backoff (max_retries attempts)
@@ -85,11 +85,17 @@ async def _ask(
                     session_id=current_session_id,
                     new_message=current_message,
                 ):
-                    if event.content and event.content.parts:
-                        for part in event.content.parts:
-                            part_text = getattr(part, "text", None)
-                            if isinstance(part_text, str) and part_text:
-                                final_text += part_text
+                    if event.partial or not event.is_final_response():
+                        continue
+                    if not event.content or event.content.role != "model":
+                        continue
+                    visible_text = "".join(
+                        part.text
+                        for part in (event.content.parts or [])
+                        if part.text and not part.thought
+                    )
+                    if visible_text.strip():
+                        final_text = visible_text
                 return final_text
 
             final_text = await asyncio.wait_for(

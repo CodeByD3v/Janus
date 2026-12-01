@@ -1233,18 +1233,18 @@ The remaining open items now have executable local/operator-facing seams:
   `--confirm-live` acknowledgement and operator-supplied endpoint, payload, and
   secret. It has not been run against a real App in this environment.
 
-### Live GitHub App end-to-end validation — pending infrastructure
+### Live GitHub App end-to-end validation
 The GitHub App implementation and its unit/regression tests are complete, but
 `evals/eval_github_app.py` uses mocked `_github_get` calls. It verifies HMAC
 signature handling, `/janus review` trigger parsing, installation metadata
 validation, and file filtering without contacting GitHub.
 
-A live end-to-end run still requires a real GitHub App registration and private
-key, an installation on a test repository, a publicly reachable webhook
-endpoint, valid webhook delivery, and observation of the resulting worker
-review against the real repository. This cannot be completed in the sandboxed
-dev environment without real external infrastructure. Treat it as an
-operational validation gap, not as an unimplemented application phase.
+A screenshot-backed live test recorded Janus catching the
+`normalize_name(None)` defect, patching it over three rounds, passing the
+gate, and auto-merging. Live failure-path coverage remains open for rejected
+patches, gate failures, `REQUEST_CHANGES`, and refused merges. Those runs
+require an installed test App, a dedicated test repository, and a reachable
+webhook endpoint.
 
 ### Fine-tuning the Reviewer and the implemented data boundary
 The target architecture, once ready, is three layers:

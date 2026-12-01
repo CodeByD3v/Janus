@@ -17,11 +17,12 @@ import asyncio
 import json
 import subprocess
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
+from sqlalchemy import case, func, or_
 from starlette.responses import StreamingResponse
 
 from api.auth import key_store, require_admin_api_key, require_api_key
@@ -43,7 +44,7 @@ from core.config import settings
 from core.observability import get_logger, metrics
 from core.sanitizer import sanitize_text
 from storage.db import get_session, run_migrations
-from storage.models import DebateSession, WorkerHeartbeat
+from storage.models import DebateSession, Round, WorkerHeartbeat
 
 logger = get_logger(__name__)
 
@@ -214,17 +215,15 @@ def list_admin_debates(
         )
 
 
-def _build_debate_response(session: DebateSession, sanitize: bool = True) -> DebateResponse:
+def _build_debate_response(session: DebateSession) -> DebateResponse:
     """Helper to convert a DebateSession ORM instance to a DebateResponse schema."""
     rounds = []
     for r in session.rounds:
-        p_text = sanitize_text(r.patch_text) if sanitize else r.patch_text
-        rev_text = sanitize_text(r.reviewer_text) if sanitize else r.reviewer_text
         rounds.append(
             RoundResponse(
                 round_num=r.round_num,
-                patch_text=p_text,
-                reviewer_text=rev_text,
+                patch_text=sanitize_text(r.patch_text),
+                reviewer_text=sanitize_text(r.reviewer_text),
                 gate_result=r.gate_result,
                 retrieved_example_ids=r.retrieved_example_ids,
                 repo_context_signals=r.repo_context_signals,
@@ -236,8 +235,6 @@ def _build_debate_response(session: DebateSession, sanitize: bool = True) -> Deb
             )
         )
 
-    err = sanitize_text(session.error_message) if sanitize else session.error_message
-
     return DebateResponse(
         id=session.id,
         repo_ref=session.repo_ref,
@@ -248,7 +245,7 @@ def _build_debate_response(session: DebateSession, sanitize: bool = True) -> Deb
         merged=session.merged,
         final_gate=session.final_gate,
         cost=session.cost,
-        error_message=err,
+        error_message=sanitize_text(session.error_message) if session.error_message else None,
         pr_repo=session.pr_repo,
         pr_number=session.pr_number,
         commit_sha=session.commit_sha,
@@ -308,7 +305,7 @@ async def _stream_debate_events(debate_id: str, tenant_id: str | None = None):
         with get_session() as db:
             session = db.query(DebateSession).filter_by(id=debate_id).first()
             if session is None or (
-                tenant_id is not None and session.tenant_id and session.tenant_id != tenant_id
+                tenant_id is not None and session.tenant_id != tenant_id
             ):
                 yield f"event: error\ndata: {json.dumps({'detail': 'Debate not found'})}\n\n"
                 break
@@ -346,6 +343,7 @@ async def _stream_debate_events(debate_id: str, tenant_id: str | None = None):
                     "reviewer_verdict": verdict,
                     "error_message": sanitize_text(error),
                     "final_gate": final_gate,
+                    "updated_at": session.updated_at.isoformat() if session.updated_at else None,
                 }
                 yield f"event: session_complete\ndata: {json.dumps(complete_data)}\n\n"
                 break
@@ -456,7 +454,7 @@ def get_admin_debate(
         session = db.query(DebateSession).filter_by(id=debate_id).first()
         if session is None:
             raise HTTPException(status_code=404, detail="Debate not found")
-        return _build_debate_response(session, sanitize=True)
+        return _build_debate_response(session)
 
 
 @app.get(
@@ -487,12 +485,30 @@ def get_admin_health_details(
     del operator_id
     db_ok = False
     db_detail = ""
+    workers_list = []
+    cutoff = datetime.now(UTC) - timedelta(seconds=60)
     try:
         with get_session() as db:
-            db.execute(__import__("sqlalchemy").text("SELECT 1"))
-            db_ok = True
-    except Exception as e:
-        db_detail = str(e)
+            for heartbeat in db.query(WorkerHeartbeat).order_by(WorkerHeartbeat.worker_id):
+                last_seen = heartbeat.last_heartbeat
+                # SQLite returns naive timestamps even for timezone-aware columns.
+                if last_seen is not None and last_seen.tzinfo is None:
+                    last_seen = last_seen.replace(tzinfo=UTC)
+                workers_list.append(
+                    WorkerHeartbeatSummary(
+                        worker_id=heartbeat.worker_id,
+                        hostname=heartbeat.hostname,
+                        pid=heartbeat.pid,
+                        status=heartbeat.status,
+                        active_debate_id=heartbeat.active_debate_id,
+                        last_heartbeat=last_seen.isoformat() if last_seen else None,
+                        is_alive=last_seen is not None and last_seen >= cutoff,
+                    )
+                )
+        db_ok = True
+    except Exception as exc:
+        workers_list = []
+        db_detail = str(exc)
 
     sandbox_ok = True
     if settings.USE_CONTAINERIZED_GATE:
@@ -507,29 +523,6 @@ def get_admin_health_details(
         except (FileNotFoundError, subprocess.TimeoutExpired):
             sandbox_ok = False
 
-    workers_list = []
-    with get_session() as db:
-        from datetime import timedelta
-        cutoff = datetime.now(UTC) - timedelta(seconds=60)
-        hb_rows = db.query(WorkerHeartbeat).all()
-        for hb in hb_rows:
-            is_alive = hb.last_heartbeat >= cutoff if hb.last_heartbeat else False
-            workers_list.append(
-                WorkerHeartbeatSummary(
-                    worker_id=hb.worker_id,
-                    hostname=hb.hostname,
-                    pid=hb.pid,
-                    status=hb.status,
-                    active_debate_id=hb.active_debate_id,
-                    last_heartbeat=hb.last_heartbeat.isoformat() if hb.last_heartbeat else None,
-                    is_alive=is_alive,
-                )
-            )
-
-    from core.orchestrator.circuit_breaker import get_circuit_breaker
-    cb = get_circuit_breaker()
-    circuit_breaker_open = getattr(cb, "is_open", False)
-
     overall = "healthy" if (db_ok and sandbox_ok) else "unhealthy"
     details = {}
     if db_detail:
@@ -543,7 +536,7 @@ def get_admin_health_details(
         sandbox_image_present=sandbox_ok,
         active_workers_count=len([w for w in workers_list if w.is_alive]),
         workers=workers_list,
-        circuit_breaker_open=circuit_breaker_open,
+        circuit_breaker_open=metrics.circuit_breaker_state == "open",
         details=details or None,
     )
 
@@ -559,44 +552,32 @@ def get_admin_calibration(
     """Reviewer calibration and evidence metrics snapshot."""
     del operator_id
     with get_session() as db:
-        sessions = db.query(DebateSession).all()
-        total = len(sessions)
-        if total == 0:
-            return AdminCalibrationResponse(
-                total_debates=0,
-                pass_rate=0.0,
-                issue_found_rate=0.0,
-                inconclusive_rate=0.0,
-                avg_rounds=0.0,
-                max_round_terminations=0,
-                counterexample_rejections=0,
-            )
-
-        pass_cnt = sum(1 for s in sessions if s.reviewer_verdict == "PASS")
-        issue_cnt = sum(1 for s in sessions if s.reviewer_verdict == "ISSUE_FOUND")
-        inconclusive_cnt = sum(1 for s in sessions if s.reviewer_verdict == "INCONCLUSIVE")
-
-        total_rounds = sum(len(s.rounds) for s in sessions)
-        avg_rounds = total_rounds / total
-
-        max_round_terms = 0
-        rejections = 0
-        for s in sessions:
-            for r in s.rounds:
-                if r.stop_reason == "max_rounds":
-                    max_round_terms += 1
-                if r.reviewer_skipped_counterexample or r.reviewer_verdict == "INCONCLUSIVE":
-                    rejections += 1
-
-        return AdminCalibrationResponse(
-            total_debates=total,
-            pass_rate=round(pass_cnt / total, 3),
-            issue_found_rate=round(issue_cnt / total, 3),
-            inconclusive_rate=round(inconclusive_cnt / total, 3),
-            avg_rounds=round(avg_rounds, 2),
-            max_round_terminations=max_round_terms,
-            counterexample_rejections=rejections,
+        verdict_counts = dict(
+            db.query(DebateSession.reviewer_verdict, func.count())
+            .group_by(DebateSession.reviewer_verdict)
+            .all()
         )
+        total_rounds, max_round_terms, rejections = db.query(
+            func.count(),
+            func.sum(case((Round.__table__.c.stop_reason.in_(("max_rounds", "max_rounds_reached")), 1), else_=0)),
+            func.sum(case((or_(
+                Round.__table__.c.reviewer_skipped_counterexample.is_(True),
+                Round.__table__.c.reviewer_verdict == "INCONCLUSIVE",
+            ), 1), else_=0)),
+        ).one()
+
+    total = sum(verdict_counts.values())
+    verdict_sample = sum(verdict_counts.get(verdict, 0) for verdict in ("PASS", "ISSUE_FOUND", "INCONCLUSIVE"))
+    return AdminCalibrationResponse(
+        total_debates=total,
+        verdict_sample_size=verdict_sample,
+        pass_rate=round(verdict_counts.get("PASS", 0) / verdict_sample, 3) if verdict_sample else 0.0,
+        issue_found_rate=round(verdict_counts.get("ISSUE_FOUND", 0) / verdict_sample, 3) if verdict_sample else 0.0,
+        inconclusive_rate=round(verdict_counts.get("INCONCLUSIVE", 0) / verdict_sample, 3) if verdict_sample else 0.0,
+        avg_rounds=round(total_rounds / total, 2) if total else 0.0,
+        max_round_terminations=max_round_terms or 0,
+        counterexample_rejections=rejections or 0,
+    )
 
 
 
@@ -702,50 +683,10 @@ def get_debate(
     Also `def`, not `async def` — same reasoning as create_debate above.
     """
     with get_session() as db:
-        session = db.query(DebateSession).filter_by(id=debate_id).first()
+        session = db.query(DebateSession).filter_by(id=debate_id, tenant_id=tenant_id).first()
         if session is None:
             raise HTTPException(status_code=404, detail="Debate not found")
-
-        # Tenant isolation: only the creating tenant can view
-        if session.tenant_id and session.tenant_id != tenant_id:
-            raise HTTPException(status_code=404, detail="Debate not found")
-
-        return DebateResponse(
-            id=session.id,
-            repo_ref=session.repo_ref,
-            target_file=session.target_file,
-            ticket=session.ticket,
-            status=session.status,
-            tenant_id=session.tenant_id,
-            merged=session.merged,
-            final_gate=session.final_gate,
-            cost=session.cost,
-            error_message=session.error_message,
-            pr_repo=session.pr_repo,
-            pr_number=session.pr_number,
-            commit_sha=session.commit_sha,
-            webhook_url=session.webhook_url,
-            reviewer_verdict=session.reviewer_verdict,
-            needs_human_review=session.needs_human_review,
-            rounds=[
-                RoundResponse(
-                    round_num=r.round_num,
-                    patch_text=r.patch_text,
-                    reviewer_text=r.reviewer_text,
-                    gate_result=r.gate_result,
-                    retrieved_example_ids=r.retrieved_example_ids,
-                    repo_context_signals=r.repo_context_signals,
-                    stop_reason=r.stop_reason,
-                    code_extraction_failed=r.code_extraction_failed,
-                    reviewer_skipped_counterexample=r.reviewer_skipped_counterexample,
-                    reviewer_verdict=r.reviewer_verdict,
-                    created_at=(r.created_at.isoformat() if r.created_at else None),
-                )
-                for r in session.rounds
-            ],
-            created_at=(session.created_at.isoformat() if session.created_at else None),
-            updated_at=(session.updated_at.isoformat() if session.updated_at else None),
-        )
+        return _build_debate_response(session)
 
 
 @app.get("/healthz", response_model=HealthResponse)

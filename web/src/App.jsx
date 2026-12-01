@@ -7,7 +7,7 @@ import LiveDebateView from './components/LiveDebateView';
 export default function App() {
   const [activeSurface, setActiveSurface] = useState('customer'); // 'customer' | 'admin'
   const [selectedDebateId, setSelectedDebateId] = useState(null);
-  const [apiKey, setApiKey] = useState('test-key');
+  const [apiKey, setApiKey] = useState('');
 
   return (
     <div className="min-h-screen bg-[#f6f7f9] text-[#111827]">
@@ -24,7 +24,9 @@ export default function App() {
       <main>
         {selectedDebateId ? (
           <LiveDebateView
+            key={selectedDebateId}
             debateId={selectedDebateId}
+            isAdmin={activeSurface === 'admin'}
             apiKey={apiKey}
             onBack={() => setSelectedDebateId(null)}
           />
