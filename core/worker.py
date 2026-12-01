@@ -20,7 +20,9 @@ Configuration via env vars (through config.py):
 from __future__ import annotations
 
 import asyncio
+import os
 import signal
+import socket
 import sys
 import tempfile
 import uuid
@@ -30,8 +32,8 @@ from typing import Any
 
 from core.config import ModelConfig, settings
 from core.observability import get_logger
-from storage.db import claim_queued_session, get_session, run_migrations, sweep_zombie_sessions
-from storage.models import DebateSession
+from storage.db import claim_queued_session, get_session, run_migrations, sweep_zombie_session_ids
+from storage.models import DebateSession, WorkerHeartbeat
 
 logger = get_logger(__name__)
 
@@ -63,11 +65,18 @@ def _load_session_details(session_id: str) -> dict[str, Any] | None:
 def _mark_session_error(session_id: str, error_message: str) -> None:
     """Persist an execution error without running DB work on the event loop."""
     with get_session() as db:
+        db.query(DebateSession).filter_by(id=session_id, status="running").update(
+            {"status": "error", "error_message": error_message, "updated_at": datetime.now(UTC)},
+            synchronize_session=False,
+        )
+
+
+def _outcome_is_persisted(session_id: str, merged: bool) -> bool:
+    with get_session() as db:
         session = db.query(DebateSession).filter_by(id=session_id).first()
-        if session:
-            session.status = "error"  # type: ignore[assignment]
-            session.error_message = error_message  # type: ignore[assignment]
-            session.updated_at = datetime.now(UTC)  # type: ignore[assignment]
+        if session is None or session.merged != merged:
+            return False
+        return session.status in ("completed", "merged", "rejected", "error")
 
 
 def _load_commit_sha(session_id: str) -> str | None:
@@ -77,26 +86,18 @@ def _load_commit_sha(session_id: str) -> str | None:
         return session.commit_sha if session else None
 
 
-def _load_swept_pr_sessions(sweep_interval_seconds: int) -> list[dict[str, Any]]:
-    """Load recently-swept sessions that have PR metadata for notifications.
-
-    Returns sessions whose error_message starts with 'Swept by zombie'
-    and were updated within the last sweep interval, so notifications
-    fire exactly once per sweep cycle.
-    """
-    from datetime import timedelta
-
-    cutoff = datetime.now(UTC) - timedelta(seconds=sweep_interval_seconds + 30)
+def _load_swept_pr_sessions(session_ids: list[str]) -> list[dict[str, Any]]:
+    """Load PR metadata for the rows changed by this worker's sweep."""
     results = []
     with get_session() as db:
         sessions = (
             db.query(DebateSession)
             .filter(
+                DebateSession.__table__.c.id.in_(session_ids),
                 DebateSession.status == "error",  # type: ignore
                 DebateSession.pr_repo.isnot(None),  # type: ignore
                 DebateSession.pr_number.isnot(None),  # type: ignore
                 DebateSession.error_message.like("Swept by zombie%"),  # type: ignore
-                DebateSession.updated_at >= cutoff,  # type: ignore
             )
             .all()
         )
@@ -118,10 +119,6 @@ def _update_worker_heartbeat(
     active_debate_id: str | None = None,
 ) -> None:
     """Record DB-backed heartbeat for worker process liveness tracking."""
-    import os
-    import socket
-    from storage.models import WorkerHeartbeat
-
     with get_session() as db:
         hb = db.query(WorkerHeartbeat).filter_by(worker_id=worker_id).first()
         if hb is None:
@@ -155,6 +152,7 @@ class Worker:
         self.worker_id = f"worker-{uuid.uuid4().hex[:8]}"
         self.running = True
         self._active_tasks: set[asyncio.Task[None]] = set()
+        self._heartbeat_task: asyncio.Task[None] | None = None
         self._semaphore = asyncio.Semaphore(settings.WORKER_MAX_CONCURRENT)
         self._last_sweep_at: datetime | None = None
         # Resolve heartbeat path: use the configured path, but on Windows
@@ -174,12 +172,15 @@ class Worker:
         except OSError:
             logger.warning("worker_heartbeat_touch_failed", path=str(self._heartbeat_path))
 
-        # Also persist DB-backed heartbeat status off-thread
-        status = "busy" if self._active_tasks else "idle"
-        asyncio.create_task(
-            asyncio.to_thread(_update_worker_heartbeat, self.worker_id, status)
-        )
+        if self._heartbeat_task is None or self._heartbeat_task.done():
+            status = "busy" if self._active_tasks else "idle"
+            self._heartbeat_task = asyncio.create_task(self._persist_heartbeat(status))
 
+    async def _persist_heartbeat(self, status: str) -> None:
+        try:
+            await asyncio.to_thread(_update_worker_heartbeat, self.worker_id, status)
+        except Exception:
+            logger.warning("worker_heartbeat_database_write_failed", exc_info=True)
 
     async def start(self) -> None:
         """Main worker loop. Polls for queued sessions and dispatches debates."""
@@ -237,6 +238,9 @@ class Worker:
             )
             await asyncio.gather(*self._active_tasks, return_exceptions=True)
 
+        if self._heartbeat_task is not None:
+            await self._heartbeat_task
+
         logger.info("worker_stopped", worker_id=self.worker_id)
 
     async def _maybe_sweep_zombies(self) -> None:
@@ -246,12 +250,6 @@ class Worker:
         after a crash cleans up any zombies from the PREVIOUS crash
         immediately, rather than waiting a full interval first).
 
-        Deliberately synchronous (not awaited/run in an executor) — this
-        is a fast, infrequent DB query, not worth the complexity of
-        offloading from the event loop, and every other call in this
-        poll cycle (claim_queued_session, get_session) is already
-        synchronous DB access called directly from this same async
-        function.
         """
         now = datetime.now(UTC)
         if (
@@ -263,35 +261,25 @@ class Worker:
 
         try:
             result = await asyncio.to_thread(
-                sweep_zombie_sessions,
+                sweep_zombie_session_ids,
                 settings.ZOMBIE_SESSION_TIMEOUT_MINUTES,
                 queued_timeout_minutes=settings.QUEUED_SESSION_TIMEOUT_MINUTES,
             )
-            total = result["swept_running"] + result["swept_queued"]
-            if total > 0:
+            swept_ids = result["swept_running"] + result["swept_queued"]
+            if swept_ids:
                 # Fire timeout notifications for swept sessions that
                 # have GitHub PR metadata, so developers see "Janus
                 # review timed out" instead of a perpetual 'pending'.
-                await self._notify_swept_sessions()
+                await self._notify_swept_sessions(swept_ids)
         except Exception:
             logger.error("zombie_sweep_error", exc_info=True)
         finally:
             self._last_sweep_at = now
 
-    async def _notify_swept_sessions(self) -> None:
-        """Post timeout notifications for recently-swept sessions.
-
-        Finds sessions whose error_message starts with 'Swept by zombie'
-        that have PR metadata, and posts a comment + failure status on
-        the PR so the developer knows the review timed out.  Only fires
-        for sessions swept in the current sweep (updated_at within the
-        last sweep interval).
-        """
+    async def _notify_swept_sessions(self, session_ids: list[str]) -> None:
+        """Post timeout notifications for this sweep's PR sessions."""
         try:
-            swept_sessions = await asyncio.to_thread(
-                _load_swept_pr_sessions,
-                settings.ZOMBIE_SWEEP_INTERVAL_SECONDS,
-            )
+            swept_sessions = await asyncio.to_thread(_load_swept_pr_sessions, session_ids)
             for s in swept_sessions:
                 logger.info(
                     "notifying_swept_session",
@@ -301,7 +289,8 @@ class Worker:
                 )
                 from core.notifications import post_github_pr_comment
 
-                post_github_pr_comment(
+                await asyncio.to_thread(
+                    post_github_pr_comment,
                     pr_repo=s["pr_repo"],
                     pr_number=s["pr_number"],
                     body=(
@@ -320,7 +309,8 @@ class Worker:
                     try:
                         from api.github_app import post_commit_status
 
-                        post_commit_status(
+                        await asyncio.to_thread(
+                            post_commit_status,
                             pr_repo=s["pr_repo"],
                             commit_sha=s["commit_sha"],
                             state="error",
@@ -395,7 +385,8 @@ class Worker:
                     if not commit_sha:
                         raise RuntimeError("GitHub review is missing a commit SHA")
                     from core.github_materializer import materialize_github_repo
-                    materialized_repo = materialize_github_repo(
+                    materialized_repo = await asyncio.to_thread(
+                        materialize_github_repo,
                         pr_repo,
                         commit_sha,
                         installation_id=github_installation_id,
@@ -448,7 +439,12 @@ class Worker:
 
                 from core.notifications import notify_debate_outcome
 
-                notify_debate_outcome(
+                if not await asyncio.to_thread(_outcome_is_persisted, session_id, result.merged):
+                    logger.warning("debate_outcome_not_persisted", debate_id=session_id)
+                    return
+
+                await asyncio.to_thread(
+                    notify_debate_outcome,
                     debate_id=session_id,
                     merged=result.merged,
                     rounds=[asdict(r) for r in result.rounds],
@@ -480,7 +476,8 @@ class Worker:
                         ):
                             # Load commit_sha from session for SHA pinning off-loop.
                             sha = await asyncio.to_thread(_load_commit_sha, session_id)
-                            execute_auto_merge(
+                            await asyncio.to_thread(
+                                execute_auto_merge,
                                 pr_repo=pr_repo,
                                 pr_number=pr_number,
                                 commit_sha=sha,
@@ -506,7 +503,7 @@ class Worker:
             finally:
                 if materialized_repo is not None:
                     from core.github_materializer import cleanup_materialized_repo
-                    cleanup_materialized_repo(materialized_repo)
+                    await asyncio.to_thread(cleanup_materialized_repo, materialized_repo)
 
     def _handle_shutdown(self) -> None:
         """Handle SIGINT/SIGTERM for graceful shutdown."""

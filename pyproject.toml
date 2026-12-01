@@ -26,10 +26,15 @@ ignore = [
 ]
 
 [tool.mypy]
+explicit_package_bases = true
 python_version = "3.12"
 ignore_missing_imports = true
 warn_return_any = true
 warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = ["transformers", "transformers.*"]
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["evals"]

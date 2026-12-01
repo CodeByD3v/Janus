@@ -171,7 +171,7 @@ class Settings:
     SEED_DATA_PATH: str = field(
         default_factory=lambda: _optional(
             "SEED_DATA_PATH",
-            str(os.path.join(os.path.dirname(__file__), "data", "real_catch_examples.seed.jsonl")),
+            str(os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "real_catch_examples.seed.jsonl")),
         )
     )
     EMBEDDING_MODEL: str = field(

@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import uuid
 from pathlib import Path
-from typing import Any
 
 from google.adk.runners import InMemoryRunner
 

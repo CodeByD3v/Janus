@@ -14,7 +14,15 @@ env:
   IMAGE_PREFIX: ${{ secrets.DOCKER_IMAGE_PREFIX || github.repository }}
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    secrets:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+
   build-and-push:
+    needs: verify
     runs-on: ubuntu-latest
 
     steps:
@@ -37,7 +45,7 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/service
           tags: |
-            type=sha,prefix=
+            type=sha,format=long,prefix=
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push service image
@@ -57,7 +65,7 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/sandbox
           tags: |
-            type=sha,prefix=
+            type=sha,format=long,prefix=
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push sandbox image
@@ -101,7 +109,8 @@ jobs:
             set -euo pipefail
             cd "${{ secrets.DEPLOY_PATH }}"
             export REGISTRY="${{ env.REGISTRY }}"
-            export IMAGE_PREFIX="${{ env.IMAGE_PREFIX }}"
+            IMAGE_PREFIX="${{ env.IMAGE_PREFIX }}"
+            export IMAGE_PREFIX="${IMAGE_PREFIX,,}"
             export IMAGE_TAG="${{ github.sha }}"
             # Deploy this exact commit's images, not a floating "latest" —
             # traceable, and rollback is just re-running this job at an
@@ -113,7 +122,7 @@ jobs:
             # 'docker compose run' respects depends_on, so it waits for db to be healthy.
             docker compose -f docker-compose.prod.yml run --rm api python -c "from storage.db import run_migrations; run_migrations()"
             
-            docker compose -f docker-compose.prod.yml up -d --remove-orphans
+            docker compose -f docker-compose.prod.yml up -d --remove-orphans --wait --wait-timeout 300
 
       - name: Verify the new deployment is actually healthy
         uses: appleboy/ssh-action@v1.2.0
@@ -124,7 +133,7 @@ jobs:
           port: ${{ secrets.DEPLOY_PORT || 22 }}
           script: |
             for i in $(seq 1 10); do
-              if curl -fsS http://localhost:8000/healthz; then
+              if curl --max-time 5 -fsS http://localhost:8000/healthz; then
                 echo "Deployment healthy."
                 exit 0
               fi

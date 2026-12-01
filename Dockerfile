@@ -27,7 +27,11 @@ WORKDIR /app
 
 # Install Python deps first (layer caching)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
+# The service runs embeddings on CPU. Install the official CPU wheel first
+# so resolving sentence-transformers does not pull a CUDA runtime.
+RUN pip install --no-cache-dir --no-deps --index-url https://download.pytorch.org/whl/cpu 'torch==2.7.1+cpu' \
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip check \
     && rm -rf /root/.cache
 
 # Copy project code

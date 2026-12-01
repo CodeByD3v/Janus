@@ -6,9 +6,11 @@ import asyncio
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 from google.adk.events import Event
+from google.adk.runners import InMemoryRunner
 from google.genai.types import Content, FunctionCall, Part
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -129,5 +131,5 @@ def test_llm_turn_returns_only_final_visible_model_text(monkeypatch: pytest.Monk
             pass
 
     monkeypatch.setattr(orchestrator, "_circuit_breaker", Breaker())
-    text, *_ = asyncio.run(_ask(Runner(), "session", "user", "request", max_retries=1))
+    text, *_ = asyncio.run(_ask(cast(InMemoryRunner, Runner()), "session", "user", "request", max_retries=1))
     assert text == "PASS confirmed"

@@ -2,8 +2,10 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
+    secrets:
+      GOOGLE_API_KEY:
+        required: false
   pull_request:
     branches: [main]
 
@@ -25,7 +27,7 @@ jobs:
           cache: "pip"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt types-PyYAML types-requests
 
       # ── Linting ───────────────────────────────────────────
       - name: Ruff check
@@ -43,18 +45,15 @@ jobs:
       - name: Eval — all unit and regression modules
         env:
           GOOGLE_API_KEYS: "ci-dummy-key-a,ci-dummy-key-b"
-        run: pytest evals/eval_*.py -v -m "not integration"
+        run: python -m pytest evals/eval_*.py tests -v -m "not integration"
 
       # ── Integration tests (require GOOGLE_API_KEY) ────────
       - name: Eval — reviewer (integration)
-        # A step's own `env:` block is not available to that same step's
-        # `if:` condition — only workflow/job-level env vars are. This
-        # must check `secrets` directly, or the step silently never runs
-        # even when GOOGLE_API_KEY is genuinely configured. (Found while
-        # auditing this file: the previous `env.GOOGLE_API_KEY != ''`
-        # form always evaluates false, since nothing sets that env var
-        # before this condition is checked.)
-        if: ${{ secrets.GOOGLE_API_KEY != '' }}
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-        run: pytest evals/eval_reviewer.py -v -m integration
+        run: |
+          if [ -z "$GOOGLE_API_KEY" ]; then
+            echo 'Skipping live reviewer integration because GOOGLE_API_KEY is not configured.'
+            exit 0
+          fi
+          python -m pytest evals/eval_reviewer.py -v -m integration

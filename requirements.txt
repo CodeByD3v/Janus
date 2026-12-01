@@ -15,12 +15,14 @@ psycopg2-binary==2.9.10
 
 # ── Retrieval / embeddings ──────────────────────────────────
 chromadb==1.0.7
+posthog==3.25.0  # Compatible telemetry API for ChromaDB 1.0.7
 sentence-transformers==4.1.0
 
 # ── Static analysis / testing (also in sandbox image) ───────
 ruff==0.8.6
 mypy==1.14.1
 pytest==8.3.4
+pytest-timeout==2.3.1
 bandit==1.8.3
 
 # ── Observability ──────────────────────────────────────────

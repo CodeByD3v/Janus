@@ -38,21 +38,18 @@ from __future__ import annotations
 #   from core.orchestrator import X
 # continues to resolve without changes anywhere else in the codebase.
 # ---------------------------------------------------------------------------
-
 from core.config import settings
 from core.observability import get_logger
 
 logger = get_logger(__name__)
 
-# --- Models ---
+# --- Circuit breaker and models ---
+from core.orchestrator.circuit_breaker import CircuitBreaker  # noqa: E402
 from core.orchestrator.models import (  # noqa: E402, F401
     DebateResult,
     ReviewerVerdict,
     RoundLog,
 )
-
-# --- Circuit Breaker ---
-from core.orchestrator.circuit_breaker import CircuitBreaker  # noqa: E402, F401
 
 # Global circuit breaker instance. Threshold and cooldown are explicit settings
 # so operators can tune them from observed provider reliability instead of
@@ -62,21 +59,22 @@ _circuit_breaker = CircuitBreaker(
     cooldown_seconds=settings.CIRCUIT_BREAKER_COOLDOWN_SECONDS,
 )
 
-# --- Verdict / code extraction ---
-from core.orchestrator.verdict import (  # noqa: E402, F401
-    CODE_BLOCK_RE,
-    VERDICT_RE,
-    _extract_code,
-    _parse_verdict,
-)
-
 # --- Agent turn ---
 from core.orchestrator.agent_turn import _ask  # noqa: E402, F401
+
+# --- CLI ---
+from core.orchestrator.cli import print_debate_summary  # noqa: E402
 
 # --- Counterexample detection ---
 from core.orchestrator.counterexample import (  # noqa: E402, F401
     _check_reviewer_wrote_test,
     _validate_reviewer_counterexample,
+)
+
+# --- Debate loop ---
+from core.orchestrator.debate_loop import (  # noqa: E402, F401
+    _run_debate_inner,
+    run_debate,
 )
 
 # --- Persistence ---
@@ -88,15 +86,13 @@ from core.orchestrator.persistence import (  # noqa: E402, F401
     _persist_with_timeout,
 )
 
-# --- Debate loop ---
-from core.orchestrator.debate_loop import (  # noqa: E402, F401
-    _run_debate_inner,
-    run_debate,
+# --- Verdict / code extraction ---
+from core.orchestrator.verdict import (  # noqa: E402, F401
+    CODE_BLOCK_RE,
+    VERDICT_RE,
+    _extract_code,
+    _parse_verdict,
 )
-
-# --- CLI ---
-from core.orchestrator.cli import print_debate_summary  # noqa: E402, F401
-
 
 # ---------------------------------------------------------------------------
 # Direct script execution (for quick local testing)
