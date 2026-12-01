@@ -293,7 +293,7 @@ class AdminHealthResponse(BaseModel):
     sandbox_image_present: bool
     active_workers_count: int
     workers: list[WorkerHeartbeatSummary] = Field(default_factory=list)
-    circuit_breaker_open: bool = False
+    circuit_breaker_open: bool = Field(False, description="Circuit breaker state in the API process")
     details: dict[str, Any] | None = None
 
 
@@ -301,12 +301,13 @@ class AdminCalibrationResponse(BaseModel):
     """Reviewer calibration and evidence acceptance statistics."""
 
     total_debates: int
+    verdict_sample_size: int = 0
     pass_rate: float
     issue_found_rate: float
     inconclusive_rate: float
     avg_rounds: float
     max_round_terminations: int
-    counterexample_rejections: int
+    counterexample_rejections: int = Field(description="Rounds with skipped counterexamples or inconclusive verdicts")
     details: dict[str, Any] = Field(default_factory=dict)
 
 

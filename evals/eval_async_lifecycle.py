@@ -8,6 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from google.adk.events import Event
+from google.genai.types import Content, FunctionCall, Part
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -108,3 +110,24 @@ def test_async_tool_close_is_bounded():
         return started.is_set()
 
     assert asyncio.run(scenario()) is True
+
+def test_llm_turn_returns_only_final_visible_model_text(monkeypatch: pytest.MonkeyPatch):
+    def event(*parts, role="model", partial=False):
+        return Event(author="reviewer", content=Content(role=role, parts=list(parts)), partial=partial)
+
+    class Runner:
+        async def run_async(self, **kwargs):
+            yield event(Part(text="Preparing a tool call"), Part(function_call=FunctionCall(name="check")))
+            yield event(Part(text="Partial answer"), partial=True)
+            yield event(Part(text="Earlier response"))
+            yield event(Part(text="Internal model reasoning", thought=True), Part(text="PASS"), Part(text=" confirmed"))
+            yield event(Part(text="Internal trailing thought", thought=True))
+            yield event(Part(text="User content"), role="user")
+
+    class Breaker(_CircuitBreaker):
+        def record_success(self):
+            pass
+
+    monkeypatch.setattr(orchestrator, "_circuit_breaker", Breaker())
+    text, *_ = asyncio.run(_ask(Runner(), "session", "user", "request", max_retries=1))
+    assert text == "PASS confirmed"

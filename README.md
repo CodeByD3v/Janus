@@ -1,4 +1,4 @@
-# Adversarial Code Review — Patcher vs. Reviewer Agents
+# Janus — Adversarial Code Review with GitHub App Auto-Merge
 
 <div align="center">
     <img alt="Janus" src="https://github.com/user-attachments/assets/925849f9-1ab4-4a39-be99-0c264601a5ba" />
@@ -63,9 +63,10 @@ Patcher proposes → Reviewer critiques (with a failing test it wrote and ran)
   executable before/after evidence. The 25-example retrieval seed is not
   training-ready, and no model training or upload is claimed. See
   [training/README.md](training/README.md).
-- **Live infrastructure validation remains pending.** The Kubernetes bundle
-  has offline render and manifest regressions but no target cluster; GitHub App
-  end-to-end validation still needs a real App, public endpoint, and repository.
+- **Live failure-path and Kubernetes validation remain pending.** A
+  screenshot-backed GitHub App run recorded a successful review, patch, gate
+  pass, and auto-merge. The Kubernetes bundle has offline render and manifest
+  regressions and still needs a target cluster.
   The async MCP/event-loop root cause still needs persistent-terminal plus
   `py-spy` diagnosis even though the reproduction script now records process
   state independently and can automate optional snapshots.
@@ -463,10 +464,9 @@ and [docs/RUNBOOK.md](docs/RUNBOOK.md) for operations.
 
 ## Known Limitations
 
-- GitHub App coverage is currently unit/regression-level: `evals/eval_github_app.py`
-  tests signature verification, trigger parsing, and file filtering with
-  mocked `_github_get` calls. A live end-to-end test against an installed App,
-  public webhook endpoint, and real repository has not yet been run.
+- Automated GitHub App coverage uses mocked GitHub calls. One successful live
+  run is documented by screenshots. Live coverage is still needed for a
+  rejected patch, a failed gate, a `REQUEST_CHANGES` review, and a refused merge.
 - The root cause of an observed async event-loop stall after a failing LLM/MCP
   sequence is not confirmed. Persistence and blocking worker operations are
   mitigated with `asyncio.to_thread` and bounded timeouts; LLM streams have
