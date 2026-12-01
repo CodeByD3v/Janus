@@ -43,7 +43,7 @@ navigation, not as stable anchors.
 | **Phase 3: Language-Agnostic Prompts** | Implemented and regression-tested |
 | **Phase 4: Repository Context Generalization** | Implemented; non-Python fallback regression-tested |
 | **Phase 5: Multi-Provider LLM / BYOK** | Implemented; provider credential validation hardened |
-| **Phase 6: GitHub App & Product Layer** | Implemented; unit/regression-tested with mocked GitHub calls; live installed-App E2E validation pending |
+| **Phase 6: GitHub App & Product Layer** | Implemented; mocked regression coverage and one screenshot-backed live success; live failure paths pending |
 | **Phase 7: Auto-Merge** | Implemented; allowlists now fail closed when metadata is absent |
 
 ---
@@ -1298,7 +1298,7 @@ BYOK material, round transcripts, and gate command details.
 ### Kubernetes deployment path — implemented with live validation pending
 The `k8s/` bundle now includes API, worker, Postgres, storage, ingress, secret
 template, and offline-renderable manifests. The API is intentionally one
-replica until Chroma multiwriter behavior is established. The worker is pinned
+replica with process-local rate limits. Chroma is opened by the worker, and the worker is pinned
 to a dedicated Docker-socket node pool, runs with a deployment-specific
 `supplementalGroups` hook for the host socket GID, and uses a service image that
 contains the Docker CLI. `k8s/deploy.sh` enforces Postgres readiness, migration
@@ -1346,7 +1346,13 @@ Phase 1 (Reviewer-first)
                     └── Phase 7 (Auto-merge)
 ```
 
-The current product backlog is intentionally narrower: grow and validate the
-retrieval foundations before considering Reviewer fine-tuning. Optional live
-MCP diagnosis may still be performed in a persistent environment, but it is
-not a prerequisite for the implemented Janus 2.0 service.
+## 6. Remaining backend and operations work
+
+| Area | Remaining evidence or decision |
+|---|---|
+| Release and recovery | Verify a real Compose rollout and rollback, including host socket permissions, sandbox mounts, health checks, and migration against a copy of the deployed database. Validate the Kubernetes rollout on the target cluster with its RWX storage and dedicated worker node pool. |
+| GitHub App | Exercise denied or rejected outcomes in an installed test App, including a failed gate, `REQUEST_CHANGES`, and a refused merge. Preserve the live happy-path evidence already recorded. |
+| Worker reliability | Capture the intermittent MCP stall with process and thread diagnostics. Heartbeat probes, bounded calls, and stale-session recovery mitigate the symptoms. |
+| Retrieval and scaling | The worker owns the persistent retrieval store. Before adding worker processes or concurrent ingestion against it, validate a supported Chroma topology. Expand the curated retrieval corpus and evaluate it against representative repositories. |
+| Calibration and training | Collect representative verdict and evidence metrics before tuning thresholds. Fine-tuning remains dependent on a provenance-backed training dataset and a measured quality gap. |
+| Public onboarding | Self-serve tenant credentials, usage quotas, billing, Marketplace installation, and public abuse controls require product and security decisions. The current deployment uses operator-provisioned credentials and per-process rate limits. |

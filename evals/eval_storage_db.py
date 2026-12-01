@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -26,7 +27,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 
-from storage.db import get_session, run_migrations, sweep_zombie_sessions
+import pytest
+from sqlalchemy import create_engine, inspect
+from sqlalchemy.orm import sessionmaker
+
+import storage.db
+from core.orchestrator.models import RoundLog
+from core.orchestrator.persistence import (
+    _persist_round,
+    _persist_session_end,
+    _persist_session_start,
+)
+from storage.db import get_session, run_migrations, sweep_zombie_session_ids, sweep_zombie_sessions
 from storage.models import DebateSession, Round
 
 run_migrations()
@@ -186,3 +198,63 @@ def test_queued_sweep_disabled_by_default():
     assert _get_status(sid) == "queued"
     assert result["swept_queued"] == 0
 
+
+def test_concurrent_sqlite_bootstrap_upgrades_legacy_rounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engine = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    monkeypatch.setattr(storage.db, "_engine", engine)
+    monkeypatch.setattr(storage.db, "_SessionFactory", sessionmaker(bind=engine))
+    try:
+        run_migrations()
+        with get_session() as db:
+            db.add(DebateSession(id="legacy", repo_ref="fixture", target_file="demo.py", ticket="Check"))
+            db.add(Round(session_id="legacy", round_num=1, reviewer_text="Original review"))
+        missing = (
+            "reviewer_verdict",
+            "repo_context_signals_json",
+            "stop_reason",
+            "code_extraction_failed",
+            "reviewer_skipped_counterexample",
+        )
+        with engine.begin() as connection:
+            for column in missing:
+                connection.exec_driver_sql(f"ALTER TABLE debate_rounds DROP COLUMN {column}")
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            migrations = [executor.submit(run_migrations) for _ in range(2)]
+            for migration in migrations:
+                migration.result(timeout=10)
+
+        assert set(missing) <= {column["name"] for column in inspect(engine).get_columns("debate_rounds")}
+        with get_session() as db:
+            legacy_round = db.query(Round).filter_by(session_id="legacy").one()
+            assert legacy_round.reviewer_text == "Original review"
+            assert legacy_round.code_extraction_failed is False
+            assert legacy_round.reviewer_skipped_counterexample is False
+    finally:
+        engine.dispose()
+
+def test_concurrent_sweeps_do_not_duplicate_ids_or_allow_late_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'sweep.db'}")
+    monkeypatch.setattr(storage.db, "_engine", engine)
+    monkeypatch.setattr(storage.db, "_SessionFactory", sessionmaker(bind=engine))
+    try:
+        run_migrations()
+        debate_id = _make_session("running", updated_minutes_ago=120)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            sweeps = [executor.submit(sweep_zombie_session_ids, 30) for _ in range(2)]
+            changed = [debate for sweep in sweeps for debate in sweep.result(timeout=10)["swept_running"]]
+        assert changed == [debate_id]
+
+        _persist_session_start(debate_id, "fixture", "demo.py", "Late start")
+        _persist_round(debate_id, RoundLog(1, "", "Late round", {}))
+        _persist_session_end(debate_id, True, {"passed": True}, None, None)
+        with get_session() as db:
+            session = db.query(DebateSession).filter_by(id=debate_id).one()
+            assert session.status == "error" and session.merged is None
+            assert session.rounds == []
+    finally:
+        engine.dispose()

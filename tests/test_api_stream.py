@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from api.app import _stream_debate_events, app
 from api.auth import key_store
+from core.orchestrator.persistence import _persist_session_end
 from storage.db import get_session, run_migrations
 from storage.models import DebateSession, Round, WorkerHeartbeat
 
@@ -117,6 +118,8 @@ def test_sse_stream_backlog_replay():
     client = TestClient(app)
     response = client.get(f"/debates/{debate_id}/stream", headers={"X-API-Key": "test-key"})
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
     assert "event: round" in response.text
     assert "event: session_complete" in response.text
     assert "patch" in response.text
@@ -211,3 +214,52 @@ def test_operator_calibration_counts_recorded_verdicts_and_round_caps():
     assert after["max_round_terminations"] == before["max_round_terminations"] + 1
     assert after["counterexample_rejections"] == before["counterexample_rejections"] + 1
     assert sum(after[key] for key in ("pass_rate", "issue_found_rate", "inconclusive_rate")) == pytest.approx(1, abs=0.002)
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_persisted_worker_outcome_finishes_stream_and_matches_completed_filter(merged):
+    debate_id = str(uuid.uuid4())
+    tenant_id = f"outcome-{debate_id}"
+    tenant_key = f"test-{debate_id}"
+    key_store.register_key(tenant_key, tenant_id, role="tenant")
+    with get_session() as db:
+        db.add(DebateSession(
+            id=debate_id, repo_ref="fixture", target_file="demo.py",
+            ticket="Finish fixture", tenant_id=tenant_id, status="running",
+        ))
+    _persist_session_end(debate_id, merged, {"passed": merged}, None, None)
+
+    async def first_event():
+        stream = _stream_debate_events(debate_id, tenant_id=tenant_id)
+        try:
+            return await asyncio.wait_for(anext(stream), timeout=2)
+        finally:
+            await stream.aclose()
+
+    event = asyncio.run(first_event())
+    assert event.startswith("event: session_complete\ndata: ")
+    outcome = json.loads(event.split("data: ", 1)[1])
+    assert outcome["status"] == "completed"
+    assert outcome["merged"] == merged
+
+    client = TestClient(app)
+    headers = {"X-API-Key": tenant_key}
+    detail = client.get(f"/debates/{debate_id}", headers=headers).json()
+    assert detail["status"] == "completed" and detail["merged"] == merged
+    listing = client.get("/debates?status=completed", headers=headers).json()
+    assert listing["total"] == 1 and listing["items"][0]["id"] == debate_id
+    summary = client.get("/debates/summary", headers=headers).json()
+    assert summary["completed_debates"] == 1
+
+def test_running_stream_emits_comment_when_idle(monkeypatch):
+    times = iter((10.0, 25.0))
+    monkeypatch.setattr("api.app.monotonic", lambda: next(times))
+    monkeypatch.setattr("api.app._load_debate_events", lambda *args: ([], None))
+
+    async def first_event():
+        stream = _stream_debate_events("idle-fixture")
+        try:
+            return await asyncio.wait_for(anext(stream), timeout=2)
+        finally:
+            await stream.aclose()
+
+    assert asyncio.run(first_event()) == ": keep-alive\n\n"

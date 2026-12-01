@@ -19,7 +19,7 @@ class SandboxConfig:
 class SandboxRunner:
     """Runs untrusted code inside a highly restricted Docker container."""
 
-    def __init__(self, config: SandboxConfig = None):
+    def __init__(self, config: SandboxConfig | None = None):
         self.config = config or SandboxConfig()
 
     def is_docker_available(self) -> bool:

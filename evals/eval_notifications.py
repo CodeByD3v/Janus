@@ -501,6 +501,37 @@ def test_notify_requires_both_pr_repo_and_pr_number(monkeypatch):
     mock_post.assert_not_called()
 
 
+def test_failed_gate_requests_changes_and_reports_failed_commit_status(monkeypatch):
+    monkeypatch.setattr("core.notifications.settings", _settings_with(DEFAULT_WEBHOOK_URL=""))
+    with (
+        patch("core.notifications.submit_github_pr_review", return_value=False) as review,
+        patch("core.notifications.post_github_pr_comment") as comment,
+        patch("api.github_app.post_commit_status") as commit_status,
+    ):
+        notify_debate_outcome(
+            "fixture", False, [], {"passed": False},
+            pr_repo="owner/repo", pr_number=7, commit_sha="f" * 40,
+        )
+    assert review.call_args.kwargs["event"] == "REQUEST_CHANGES"
+    comment.assert_called_once()
+    assert commit_status.call_args.kwargs["state"] == "failure"
+
+
+def test_commit_status_without_pr_number_does_not_require_a_review(monkeypatch):
+    monkeypatch.setattr("core.notifications.settings", _settings_with(DEFAULT_WEBHOOK_URL=""))
+    with (
+        patch("core.notifications.submit_github_pr_review") as review,
+        patch("api.github_app.post_commit_status") as commit_status,
+    ):
+        notify_debate_outcome(
+            "fixture", False, [], {"passed": False},
+            pr_repo="owner/repo", commit_sha="f" * 40,
+        )
+    review.assert_not_called()
+    commit_status.assert_called_once()
+    assert commit_status.call_args.kwargs["state"] == "failure"
+
+
 # ── _clean_llm_text: raw tool-call / sandbox-path leak regression ──────────
 #
 # Added after a live GitHub App test produced a real PR comment containing
@@ -579,7 +610,7 @@ def test_clean_llm_text_redacts_windows_sandbox_path():
         '"C:\\\\Users\\\\LENOVO\\\\AppData\\\\Local\\\\Temp\\\\'
         'adv_review_sandbox_itdlph61"}}'
     )
-    cleaned = _clean_llm_text(raw)
+    assert _clean_llm_text(raw) == ""
     # The whole tool call is a JSON blob and gets dropped entirely, so the
     # path never reaches this stage in practice -- but confirm the path
     # redaction is independently correct against prose that leaks a path

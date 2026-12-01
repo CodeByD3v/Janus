@@ -155,7 +155,7 @@ def _strip_fenced_tool_call_blocks(text: str) -> str:
     comment should survive untouched.
     """
 
-    def _maybe_strip(match: "re.Match[str]") -> str:
+    def _maybe_strip(match: re.Match[str]) -> str:
         body = match.group(1)
         if '"name":' in body and '"arguments":' in body:
             return ""
@@ -537,9 +537,9 @@ def notify_debate_outcome(
     - Posts a webhook if webhook_url was passed or DEFAULT_WEBHOOK_URL
       is configured.
 
-    If neither PR reference nor webhook is set, this function is a no-op.
+    With no PR reference, commit reference, or webhook, this is a no-op.
     """
-    if not (pr_repo and pr_number) and not (webhook_url or settings.DEFAULT_WEBHOOK_URL):
+    if not (pr_repo and (pr_number or commit_sha)) and not (webhook_url or settings.DEFAULT_WEBHOOK_URL):
         return
 
     summary = format_debate_summary(debate_id, merged, rounds, final_gate)

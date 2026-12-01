@@ -384,12 +384,15 @@ If your priorities differ — you're already running Kubernetes for
 | `DEPLOY_SSH_KEY` | Yes | Private key for that user (add the public half to the host's `authorized_keys`) |
 | `DEPLOY_PATH` | Yes | Directory on the host where `docker-compose.prod.yml` lives and `.env` is managed |
 | `DEPLOY_PORT` | No | SSH port, defaults to `22` |
-| `DATABASE_URL` | Yes | Used by the `migrate` job — same Postgres the deployed stack connects to |
 | `DOCKER_REGISTRY` | No | Defaults to `ghcr.io` |
 | `DOCKER_IMAGE_PREFIX` | No | Defaults to the GitHub repo name |
 | `DOCKER_USERNAME` / `DOCKER_PASSWORD` | No | Defaults to `github.actor` / `GITHUB_TOKEN`, fine for GHCR |
 
 ### One-time deploy host setup
+
+Set `POSTGRES_PASSWORD` for a new production database. On an existing
+volume, rotate the PostgreSQL role password before changing the Compose
+setting. The previous default is retained for existing deployments.
 
 ```bash
 # On the deploy host:
@@ -400,6 +403,7 @@ mkdir -p /opt/janus && cd /opt/janus
 cat > .env <<'EOF'
 GOOGLE_API_KEYS=key-one,key-two
 API_KEYS=your-api-key:your-tenant-id
+POSTGRES_PASSWORD=replace-with-a-strong-generated-password
 ADMIN_API_KEYS=your-admin-key:operations
 EOF
 

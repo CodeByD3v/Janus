@@ -19,14 +19,17 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import Table, create_engine, exists, inspect, or_, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.sql.elements import ColumnElement
 
 from core.config import settings
 from core.observability import get_logger
-from storage.models import Base, DebateSession
+from storage.models import Base, DebateSession, Round
 
 logger = get_logger(__name__)
 
@@ -102,8 +105,6 @@ def run_migrations() -> None:
     interpolated into SQL.
     """
     logger.info("running_migrations", database_url=_sanitize_url(settings.DATABASE_URL))
-    Base.metadata.create_all(_engine)
-
     additive_columns = {
         "debate_sessions": {
             "reviewer_verdict": "VARCHAR(32)",
@@ -117,10 +118,20 @@ def run_migrations() -> None:
         },
         "debate_rounds": {
             "reviewer_verdict": "VARCHAR(32)",
+            "repo_context_signals_json": "TEXT",
+            "stop_reason": "VARCHAR(64)",
+            "code_extraction_failed": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "reviewer_skipped_counterexample": "BOOLEAN NOT NULL DEFAULT FALSE",
         },
     }
-    inspector = inspect(_engine)
     with _engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            # Serialize bootstrap across API, worker, and deployment jobs.
+            connection.execute(text("SELECT pg_advisory_xact_lock(746251738)"))
+        elif connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        Base.metadata.create_all(connection)
+        inspector = inspect(connection)
         for table, columns in additive_columns.items():
             existing = {column["name"] for column in inspector.get_columns(table)}
             for column, sql_type in columns.items():
@@ -135,13 +146,9 @@ def run_migrations() -> None:
 
 def _sanitize_url(url: str) -> str:
     """Strip credentials from a DB URL for logging."""
-    if "@" in url:
-        scheme_rest = url.split("://", 1)
-        if len(scheme_rest) == 2:
-            after_at = scheme_rest[1].split("@", 1)
-            if len(after_at) == 2:
-                return f"{scheme_rest[0]}://***@{after_at[1]}"
-    return url
+    parsed = make_url(url)
+    # Query parameters may carry credentials or TLS material.
+    return parsed.set(query={}).render_as_string(hide_password=True)
 
 
 def claim_queued_session(worker_id: str) -> str | None:
@@ -208,7 +215,7 @@ def claim_queued_session(worker_id: str) -> str | None:
             )
             row = result.fetchone()
             session.commit()
-            return row[0] if row else None
+            return str(row[0]) if row else None
     except Exception:
         session.rollback()
         logger.warning("claim_session_failed", worker_id=worker_id, exc_info=True)
@@ -217,159 +224,78 @@ def claim_queued_session(worker_id: str) -> str | None:
         session.close()
 
 
-def _ensure_aware_utc(dt: datetime | None) -> datetime | None:
-    """Normalize a datetime to timezone-aware UTC.
-
-    SQLAlchemy's DateTime(timezone=True) columns (used throughout
-    storage/models.py) always WRITE timezone-aware UTC datetimes here,
-    but SQLite — this project's documented default for local dev, and
-    what this eval suite itself runs against — has no native
-    timezone-aware column type and hands them back NAIVE on read,
-    even though an aware datetime was stored. Comparing a naive value
-    against an aware one raises TypeError. This codebase never writes
-    anything but UTC, so a naive value read back is always assumed to
-    have been UTC. (Postgres does not have this gap — DateTime(timezone=
-    True) round-trips correctly there — but this normalization is a
-    no-op for an already-aware datetime, so it's safe to apply
-    unconditionally regardless of which database is in use.)
-    """
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt
-
-
 def sweep_zombie_sessions(
     timeout_minutes: int,
     queued_timeout_minutes: int | None = None,
 ) -> dict[str, int]:
-    """Find DebateSessions stuck in status='running' with no recent
-    activity and mark them 'error', freeing them from limbo.  Also
-    sweeps sessions stuck in status='queued' past a separate threshold.
+    """Recover stale sessions and return counts by previous state."""
+    swept = sweep_zombie_session_ids(timeout_minutes, queued_timeout_minutes)
+    return {key: len(ids) for key, ids in swept.items()}
 
-    Fixes a real, verified gap: if a worker process is killed outright
-    (OOM kill, SIGKILL, hardware failure) mid-debate, nothing in the
-    still-alive process gets a chance to run — worker.py's own
-    `except Exception` handler only catches exceptions within a process
-    that is still executing, not the process itself dying. Without this
-    sweep, such a session's status stays 'running' in the database
-    forever.
 
-    "No recent activity" means the more recent of:
-    - the session's own `updated_at` (touched at claim time and at
-      completion/error time, but NOT per round)
-    - its most recent Round's `created_at` (touched every round — see
-      orchestrator.py's per-round persistence)
-    Using only session.updated_at would misfire on a genuinely healthy,
-    long-running multi-round debate that just hasn't finished yet;
-    checking both avoids that false positive.
+def sweep_zombie_session_ids(
+    timeout_minutes: int,
+    queued_timeout_minutes: int | None = None,
+) -> dict[str, list[str]]:
+    """Atomically fail stale sessions and return only IDs changed by this sweep.
 
-    Queued sessions are simpler: they have no rounds, so only
-    `created_at` matters.  A session stuck in 'queued' for more than
-    `queued_timeout_minutes` was enqueued while no worker was running
-    (or all workers crashed before claiming it).
-
-    Deliberately marks swept sessions 'error' rather than resetting them
-    back to 'queued' for automatic retry: a worker crash can be caused by
-    something inherent to the debate itself (a pathological repo, a
-    memory-exhausting agent loop), and blindly re-queuing could retry the
-    same poisoned debate forever, crashing every worker that picks it up.
-    'error' surfaces the problem via GET /debates/{id} instead — visible
-    failure over silent infinite retry, consistent with how run_debate's
-    own exception handling already marks failures this way.
-
-    Returns a dict with 'swept_running' and 'swept_queued' counts.
+    Claiming and recovery both condition updates on the current status.
+    Recent rounds also keep running sessions active, including legacy rows
+    whose parent timestamp was updated only when claimed.
     """
-    running_cutoff = datetime.now(UTC) - timedelta(minutes=timeout_minutes)
-    result = {"swept_running": 0, "swept_queued": 0}
+    now = datetime.now(UTC)
+    running_cutoff = now - timedelta(minutes=timeout_minutes)
+    debates = cast(Table, DebateSession.__table__)
+    rounds = Round.__table__
+    recent_round = exists().where(
+        rounds.c.session_id == debates.c.id,
+        rounds.c.created_at >= running_cutoff,
+    )
 
-    session = _SessionFactory()
-    try:
-        # --- Sweep stuck 'running' sessions ---
-        running = (
-            session.query(DebateSession)
-            .filter(DebateSession.status == "running")  # type: ignore
-            .all()
+    def mark_stale(
+        db: Session, conditions: tuple[ColumnElement[bool], ...], message: str
+    ) -> list[str]:
+        statement = (
+            debates.update()
+            .where(*conditions)
+            .values(status="error", error_message=message, updated_at=now)
+            .returning(debates.c.id)
         )
-        for debate in running:
-            last_round_at = _ensure_aware_utc(
-                max((r.created_at for r in debate.rounds if r.created_at), default=None)
-            )
-            last_activity = _ensure_aware_utc(debate.updated_at)
-            if last_round_at is not None and (
-                last_activity is None or last_round_at > last_activity
-            ):
-                last_activity = last_round_at
+        return [str(session_id) for session_id in db.scalars(statement)]
 
-            # A running session with no timestamp at all shouldn't be
-            # possible (claim_queued_session always sets updated_at) but
-            # treat it as immediately stale rather than crash or skip it
-            # silently if it somehow occurs.
-            is_stale = last_activity is None or last_activity < running_cutoff
-            if not is_stale:
-                continue
-
-            debate.status = "error"  # type: ignore[assignment]
-            debate.error_message = (  # type: ignore[assignment]
+    result: dict[str, list[str]] = {"swept_running": [], "swept_queued": []}
+    try:
+        with get_session() as db:
+            result["swept_running"] = mark_stale(
+                db,
+                (
+                    debates.c.status == "running",
+                    or_(debates.c.updated_at < running_cutoff, debates.c.updated_at.is_(None)),
+                    ~recent_round,
+                ),
                 f"Swept by zombie-session sweeper: no activity for over "
-                f"{timeout_minutes} minutes (worker likely crashed)."
+                f"{timeout_minutes} minutes (worker likely crashed).",
             )
-            debate.updated_at = datetime.now(UTC)  # type: ignore[assignment]
-            result["swept_running"] += 1
-            logger.warning(
-                "zombie_session_swept",
-                debate_id=debate.id,
-                last_activity=last_activity.isoformat() if last_activity else None,
-                timeout_minutes=timeout_minutes,
-            )
-
-        # --- Sweep stuck 'queued' sessions ---
-        if queued_timeout_minutes is not None and queued_timeout_minutes > 0:
-            queued_cutoff = datetime.now(UTC) - timedelta(
-                minutes=queued_timeout_minutes
-            )
-            queued = (
-                session.query(DebateSession)
-                .filter(DebateSession.status == "queued")  # type: ignore
-                .all()
-            )
-            for debate in queued:
-                created = _ensure_aware_utc(debate.created_at)
-                is_stale = created is None or created < queued_cutoff
-                if not is_stale:
-                    continue
-
-                debate.status = "error"  # type: ignore[assignment]
-                debate.error_message = (  # type: ignore[assignment]
+            if queued_timeout_minutes is not None and queued_timeout_minutes > 0:
+                queued_cutoff = now - timedelta(minutes=queued_timeout_minutes)
+                result["swept_queued"] = mark_stale(
+                    db,
+                    (
+                        debates.c.status == "queued",
+                        or_(debates.c.created_at < queued_cutoff, debates.c.created_at.is_(None)),
+                    ),
                     f"Swept by zombie-session sweeper: stuck in 'queued' for over "
-                    f"{queued_timeout_minutes} minutes (no worker claimed this session)."
+                    f"{queued_timeout_minutes} minutes (no worker claimed this session).",
                 )
-                debate.updated_at = datetime.now(UTC)  # type: ignore[assignment]
-                result["swept_queued"] += 1
-                logger.warning(
-                    "queued_session_swept",
-                    debate_id=debate.id,
-                    pr_repo=debate.pr_repo,
-                    pr_number=debate.pr_number,
-                    created_at=created.isoformat() if created else None,
-                    queued_timeout_minutes=queued_timeout_minutes,
-                )
-
-        session.commit()
     except Exception:
-        session.rollback()
         logger.error("zombie_sweep_failed", exc_info=True)
-        return {"swept_running": 0, "swept_queued": 0}
-    finally:
-        session.close()
+        return {"swept_running": [], "swept_queued": []}
 
-    total = result["swept_running"] + result["swept_queued"]
-    if total:
+    if any(result.values()):
         logger.info(
             "zombie_sweep_complete",
-            swept_running=result["swept_running"],
-            swept_queued=result["swept_queued"],
+            swept_running=len(result["swept_running"]),
+            swept_queued=len(result["swept_queued"]),
         )
     return result
 

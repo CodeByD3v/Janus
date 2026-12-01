@@ -9,8 +9,8 @@ production rollout remain operator responsibilities.
 ## Deployment model
 
 The API runs as a single-replica `Deployment` behind the `janus-api` `ClusterIP`
-Service. The conservative replica count prevents assuming that Chroma's
-persistent store is safe for concurrent API writers. A single worker runs the
+Service. Authentication rate limits are process-local. The worker owns the
+persistent Chroma store. A single worker runs the
 queue consumer and mounts the host Docker socket so it can launch the
 locked-down gate sandbox. PostgreSQL runs as a single-replica `StatefulSet` with
 a persistent volume. ChromaDB and the GitHub repository cache use persistent

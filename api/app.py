@@ -15,14 +15,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from sqlalchemy import case, func, or_
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import case, desc, func, or_, text
+from sqlalchemy.orm import Query as ORMQuery
 from starlette.responses import StreamingResponse
 
 from api.auth import key_store, require_admin_api_key, require_api_key
@@ -49,6 +54,15 @@ from storage.models import DebateSession, Round, WorkerHeartbeat
 logger = get_logger(__name__)
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    settings.validate_for_api()
+    await asyncio.to_thread(run_migrations)
+    key_store.load_from_env()
+    logger.info("api_started", host=settings.API_HOST, port=settings.API_PORT)
+    yield
+
+
 app = FastAPI(
     title="Adversarial Code Review API",
     description=(
@@ -58,6 +72,7 @@ app = FastAPI(
         "sole merge authority."
     ),
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # CORS: opt-in via CORS_ALLOWED_ORIGINS, disabled by default. Safe to set
@@ -163,6 +178,20 @@ def admin_dashboard() -> HTMLResponse:
     return HTMLResponse(_ADMIN_DASHBOARD_HTML)
 
 
+_COMPLETED_DEBATE_STATUSES = ("completed", "merged", "rejected")
+_DEBATE_STREAM_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+def _public_debate_status(status: str) -> str:
+    return "completed" if status in _COMPLETED_DEBATE_STATUSES else status
+
+
+def _filter_debate_status(query: ORMQuery[DebateSession], status: str) -> ORMQuery[DebateSession]:
+    if status == "completed":
+        return query.filter(DebateSession.__table__.c.status.in_(_COMPLETED_DEBATE_STATUSES))
+    return query.filter_by(status=status)
+
+
 @app.get(
     "/admin/debates",
     response_model=AdminDebateListResponse,
@@ -182,10 +211,10 @@ def list_admin_debates(
         if tenant_filter is not None:
             query = query.filter(DebateSession.tenant_id == tenant_filter)  # type: ignore
         if status is not None:
-            query = query.filter(DebateSession.status == status)  # type: ignore
+            query = _filter_debate_status(query, status)
         total = query.count()
         sessions = (
-            query.order_by(DebateSession.created_at.desc())  # type: ignore
+            query.order_by(desc("created_at"))  # type: ignore
             .offset(offset)
             .limit(limit)
             .all()
@@ -197,7 +226,7 @@ def list_admin_debates(
                     tenant_id=session.tenant_id,
                     repo_ref=session.repo_ref,
                     target_file=session.target_file,
-                    status=session.status,
+                    status=_public_debate_status(session.status),
                     merged=session.merged,
                     reviewer_verdict=session.reviewer_verdict,
                     needs_human_review=session.needs_human_review,
@@ -215,32 +244,30 @@ def list_admin_debates(
         )
 
 
-def _build_debate_response(session: DebateSession) -> DebateResponse:
-    """Helper to convert a DebateSession ORM instance to a DebateResponse schema."""
-    rounds = []
-    for r in session.rounds:
-        rounds.append(
-            RoundResponse(
-                round_num=r.round_num,
-                patch_text=sanitize_text(r.patch_text),
-                reviewer_text=sanitize_text(r.reviewer_text),
-                gate_result=r.gate_result,
-                retrieved_example_ids=r.retrieved_example_ids,
-                repo_context_signals=r.repo_context_signals,
-                stop_reason=r.stop_reason,
-                code_extraction_failed=r.code_extraction_failed,
-                reviewer_skipped_counterexample=r.reviewer_skipped_counterexample,
-                reviewer_verdict=r.reviewer_verdict,
-                created_at=(r.created_at.isoformat() if r.created_at else None),
-            )
-        )
+def _build_round_response(round_: Round) -> RoundResponse:
+    return RoundResponse(
+        round_num=round_.round_num,
+        patch_text=sanitize_text(round_.patch_text),
+        reviewer_text=sanitize_text(round_.reviewer_text),
+        gate_result=round_.gate_result,
+        retrieved_example_ids=round_.retrieved_example_ids,
+        repo_context_signals=round_.repo_context_signals,
+        stop_reason=round_.stop_reason,
+        code_extraction_failed=round_.code_extraction_failed,
+        reviewer_skipped_counterexample=round_.reviewer_skipped_counterexample,
+        reviewer_verdict=round_.reviewer_verdict,
+        created_at=round_.created_at.isoformat() if round_.created_at else None,
+    )
 
+
+def _build_debate_response(session: DebateSession) -> DebateResponse:
+    """Convert a persisted debate and its rounds to the API schema."""
     return DebateResponse(
         id=session.id,
         repo_ref=session.repo_ref,
         target_file=session.target_file,
         ticket=session.ticket,
-        status=session.status,
+        status=_public_debate_status(session.status),
         tenant_id=session.tenant_id,
         merged=session.merged,
         final_gate=session.final_gate,
@@ -252,7 +279,7 @@ def _build_debate_response(session: DebateSession) -> DebateResponse:
         webhook_url=session.webhook_url,
         reviewer_verdict=session.reviewer_verdict,
         needs_human_review=session.needs_human_review,
-        rounds=rounds,
+        rounds=[_build_round_response(round_) for round_ in session.rounds],
         created_at=(session.created_at.isoformat() if session.created_at else None),
         updated_at=(session.updated_at.isoformat() if session.updated_at else None),
     )
@@ -260,27 +287,27 @@ def _build_debate_response(session: DebateSession) -> DebateResponse:
 
 def _get_debates_summary(tenant_id: str | None = None) -> DebateSummaryResponse:
     with get_session() as db:
-        query = db.query(DebateSession)
+        columns = DebateSession.__table__.c
+        query = db.query(
+            func.count(),
+            func.count(case((columns.status == "queued", 1))),
+            func.count(case((columns.status == "running", 1))),
+            func.count(case((columns.status.in_(_COMPLETED_DEBATE_STATUSES), 1))),
+            func.count(case((columns.status == "error", 1))),
+            func.count(case((columns.merged.is_(True), 1))),
+            func.count(case((columns.reviewer_verdict == "PASS", 1))),
+            func.count(case((columns.reviewer_verdict == "ISSUE_FOUND", 1))),
+            func.count(case((columns.reviewer_verdict == "INCONCLUSIVE", 1))),
+        )
         if tenant_id is not None:
-            query = query.filter(DebateSession.tenant_id == tenant_id)
+            query = query.filter(columns.tenant_id == tenant_id)
 
-        sessions = query.all()
-        total = len(sessions)
-        queued = sum(1 for s in sessions if s.status == "queued")
-        running = sum(1 for s in sessions if s.status == "running")
-        completed = sum(1 for s in sessions if s.status == "completed")
-        error = sum(1 for s in sessions if s.status == "error")
-        merged = sum(1 for s in sessions if s.merged is True)
+        total, queued, running, completed, error, merged, pass_verdicts, issue_found, inconclusive = query.one()
 
-        pass_verdicts = sum(1 for s in sessions if s.reviewer_verdict == "PASS")
-        issue_found = sum(1 for s in sessions if s.reviewer_verdict == "ISSUE_FOUND")
-        inconclusive = sum(1 for s in sessions if s.reviewer_verdict == "INCONCLUSIVE")
-
-        from datetime import timedelta
         cutoff = datetime.now(UTC) - timedelta(seconds=60)
         active_workers = (
             db.query(WorkerHeartbeat)
-            .filter(WorkerHeartbeat.last_heartbeat >= cutoff)
+            .filter(WorkerHeartbeat.__table__.c.last_heartbeat >= cutoff)
             .count()
         )
 
@@ -298,55 +325,63 @@ def _get_debates_summary(tenant_id: str | None = None) -> DebateSummaryResponse:
         )
 
 
+def _load_debate_events(
+    debate_id: str, tenant_id: str | None, sent_rounds_count: int
+) -> tuple[list[RoundResponse], dict | None]:
+    with get_session() as db:
+        query = db.query(DebateSession).filter_by(id=debate_id)
+        if tenant_id is not None:
+            query = query.filter_by(tenant_id=tenant_id)
+        session = query.first()
+        if session is None:
+            return [], {"detail": "Debate not found"}
+
+        columns = Round.__table__.c
+        new_rounds = (
+            db.query(Round)
+            .filter_by(session_id=debate_id)
+            .order_by(columns.round_num, columns.id)
+            .offset(sent_rounds_count)
+        )
+        rounds = [_build_round_response(round_) for round_ in new_rounds]
+        status = _public_debate_status(session.status)
+        if status not in ("completed", "error"):
+            return rounds, None
+
+        return rounds, {
+            "id": session.id,
+            "status": status,
+            "merged": session.merged,
+            "reviewer_verdict": session.reviewer_verdict,
+            "error_message": sanitize_text(session.error_message),
+            "final_gate": session.final_gate,
+            "updated_at": session.updated_at.isoformat() if session.updated_at else None,
+        }
+
+
 async def _stream_debate_events(debate_id: str, tenant_id: str | None = None):
-    """Server-Sent Events generator for live debate updates."""
+    """Read each poll off the event loop and close its DB session before sending."""
     sent_rounds_count = 0
+    last_event = monotonic()
     while True:
-        with get_session() as db:
-            session = db.query(DebateSession).filter_by(id=debate_id).first()
-            if session is None or (
-                tenant_id is not None and session.tenant_id != tenant_id
-            ):
-                yield f"event: error\ndata: {json.dumps({'detail': 'Debate not found'})}\n\n"
-                break
+        rounds, terminal = await asyncio.to_thread(
+            _load_debate_events, debate_id, tenant_id, sent_rounds_count
+        )
+        sent_rounds_count += len(rounds)
+        for round_ in rounds:
+            yield f"event: round\ndata: {round_.model_dump_json()}\n\n"
 
-            rounds = list(session.rounds)
-            status = session.status
-            merged = session.merged
-            verdict = session.reviewer_verdict
-            error = session.error_message
-            final_gate = session.final_gate
+        if terminal is not None:
+            event = "error" if "detail" in terminal else "session_complete"
+            yield f"event: {event}\ndata: {json.dumps(terminal)}\n\n"
+            return
 
-            while sent_rounds_count < len(rounds):
-                r = rounds[sent_rounds_count]
-                sent_rounds_count += 1
-                round_data = {
-                    "round_num": r.round_num,
-                    "patch_text": sanitize_text(r.patch_text),
-                    "reviewer_text": sanitize_text(r.reviewer_text),
-                    "gate_result": r.gate_result,
-                    "retrieved_example_ids": r.retrieved_example_ids,
-                    "repo_context_signals": r.repo_context_signals,
-                    "stop_reason": r.stop_reason,
-                    "code_extraction_failed": r.code_extraction_failed,
-                    "reviewer_skipped_counterexample": r.reviewer_skipped_counterexample,
-                    "reviewer_verdict": r.reviewer_verdict,
-                    "created_at": r.created_at.isoformat() if r.created_at else None,
-                }
-                yield f"event: round\ndata: {json.dumps(round_data)}\n\n"
-
-            if status in ("completed", "error"):
-                complete_data = {
-                    "id": session.id,
-                    "status": status,
-                    "merged": merged,
-                    "reviewer_verdict": verdict,
-                    "error_message": sanitize_text(error),
-                    "final_gate": final_gate,
-                    "updated_at": session.updated_at.isoformat() if session.updated_at else None,
-                }
-                yield f"event: session_complete\ndata: {json.dumps(complete_data)}\n\n"
-                break
+        now = monotonic()
+        if rounds:
+            last_event = now
+        elif now - last_event >= 15:
+            yield ": keep-alive\n\n"
+            last_event = now
 
         await asyncio.sleep(1.5)
 
@@ -364,12 +399,12 @@ def list_customer_debates(
 ) -> AdminDebateListResponse:
     """List customer's own debates."""
     with get_session() as db:
-        query = db.query(DebateSession).filter(DebateSession.tenant_id == tenant_id)
+        query = db.query(DebateSession).filter_by(tenant_id=tenant_id)
         if status is not None:
-            query = query.filter(DebateSession.status == status)
+            query = _filter_debate_status(query, status)
         total = query.count()
         sessions = (
-            query.order_by(DebateSession.created_at.desc())
+            query.order_by(desc("created_at"))
             .offset(offset)
             .limit(limit)
             .all()
@@ -381,7 +416,7 @@ def list_customer_debates(
                     tenant_id=session.tenant_id,
                     repo_ref=session.repo_ref,
                     target_file=session.target_file,
-                    status=session.status,
+                    status=_public_debate_status(session.status),
                     merged=session.merged,
                     reviewer_verdict=session.reviewer_verdict,
                     needs_human_review=session.needs_human_review,
@@ -423,6 +458,7 @@ async def stream_customer_debate(
     return StreamingResponse(
         _stream_debate_events(debate_id=debate_id, tenant_id=tenant_id),
         media_type="text/event-stream",
+        headers=_DEBATE_STREAM_HEADERS,
     )
 
 
@@ -470,6 +506,7 @@ async def stream_admin_debate(
     return StreamingResponse(
         _stream_debate_events(debate_id=debate_id, tenant_id=None),
         media_type="text/event-stream",
+        headers=_DEBATE_STREAM_HEADERS,
     )
 
 
@@ -552,9 +589,10 @@ def get_admin_calibration(
     """Reviewer calibration and evidence metrics snapshot."""
     del operator_id
     with get_session() as db:
+        verdict_column = DebateSession.__table__.c.reviewer_verdict
         verdict_counts = dict(
-            db.query(DebateSession.reviewer_verdict, func.count())
-            .group_by(DebateSession.reviewer_verdict)
+            db.query(verdict_column, func.count())
+            .group_by(verdict_column)
             .all()
         )
         total_rounds, max_round_terms, rejections = db.query(
@@ -579,21 +617,6 @@ def get_admin_calibration(
         counterexample_rejections=rejections or 0,
     )
 
-
-
-# ---------------------------------------------------------------------------
-# Startup / shutdown
-# ---------------------------------------------------------------------------
-
-
-@app.on_event("startup")
-async def startup() -> None:
-    """Initialize DB and load API keys on startup."""
-    run_migrations()
-    key_store.load_from_env()
-    from core.retrieval import initialize_store
-    initialize_store()
-    logger.info("api_started", host=settings.API_HOST, port=settings.API_PORT)
 
 
 # ---------------------------------------------------------------------------
@@ -689,8 +712,14 @@ def get_debate(
         return _build_debate_response(session)
 
 
-@app.get("/healthz", response_model=HealthResponse)
-def healthz() -> HealthResponse:
+@app.get("/livez", status_code=204, include_in_schema=False)
+async def livez() -> Response:
+    """Check that the API event loop can answer requests."""
+    return Response(status_code=204)
+
+
+@app.get("/healthz", response_model=HealthResponse, responses={503: {"model": HealthResponse}})
+def healthz(response: Response) -> HealthResponse:
     """Liveness and readiness check.
 
     Checks:
@@ -707,10 +736,11 @@ def healthz() -> HealthResponse:
     db_detail = ""
     try:
         with get_session() as db:
-            db.execute(__import__("sqlalchemy").text("SELECT 1"))
+            db.execute(text("SELECT 1"))
             db_ok = True
-    except Exception as e:
-        db_detail = str(e)
+    except Exception:
+        db_detail = "Database unavailable"
+        logger.warning("healthz_database_unavailable")
 
     sandbox_ok = True
     if settings.USE_CONTAINERIZED_GATE:
@@ -726,6 +756,8 @@ def healthz() -> HealthResponse:
             sandbox_ok = False
 
     overall = "healthy" if (db_ok and sandbox_ok) else "unhealthy"
+    if overall == "unhealthy":
+        response.status_code = 503
     details = {}
     if db_detail:
         details["db_error"] = db_detail
@@ -752,9 +784,6 @@ async def metrics_endpoint() -> Response:
 # ---------------------------------------------------------------------------
 # Serve Web Frontend SPA if built
 # ---------------------------------------------------------------------------
-import os
-from fastapi.staticfiles import StaticFiles
-
 _web_dist_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "web", "dist")
 if os.path.isdir(_web_dist_dir):
     app.mount("/assets", StaticFiles(directory=os.path.join(_web_dist_dir, "assets")), name="assets")
@@ -764,7 +793,7 @@ if os.path.isdir(_web_dist_dir):
     def serve_spa():
         index_file = os.path.join(_web_dist_dir, "index.html")
         if os.path.exists(index_file):
-            with open(index_file, "r", encoding="utf-8") as f:
+            with open(index_file, encoding="utf-8") as f:
                 return HTMLResponse(content=f.read())
         return HTMLResponse("<h1>Janus Web Dashboard build not found</h1>", status_code=404)
 

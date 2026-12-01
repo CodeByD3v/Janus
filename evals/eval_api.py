@@ -312,6 +312,44 @@ class TestInfraEndpoints:
         assert "db_reachable" in data
         assert "sandbox_image_present" in data
 
+    def test_readiness_failure_is_503_but_liveness_still_passes(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def unavailable():
+            raise RuntimeError("private backend connection information")
+
+        monkeypatch.setattr("api.app.get_session", unavailable)
+        response = client.get("/healthz")
+        assert response.status_code == 503
+        assert response.json()["db_reachable"] is False
+        assert response.json()["status"] == "unhealthy"
+        assert "private backend connection information" not in response.text
+        assert client.get("/livez").status_code == 204
+
+    def test_summary_aggregates_only_the_authenticated_tenant(self, client: TestClient) -> None:
+        summary_key = "summary-fixture-key"
+        summary_tenant = "summary-fixture"
+        key_store.register_key(summary_key, summary_tenant)
+        with get_session() as db:
+            for tenant, status, verdict, merged in (
+                (summary_tenant, "completed", "PASS", True),
+                (summary_tenant, "queued", None, None),
+                ("other-summary-tenant", "completed", "ISSUE_FOUND", False),
+            ):
+                db.add(DebateSession(
+                    id=str(uuid.uuid4()), repo_ref="fixture", target_file="example.py",
+                    ticket="summary test", tenant_id=tenant, status=status,
+                    reviewer_verdict=verdict, merged=merged,
+                ))
+
+        response = client.get("/debates/summary", headers={"X-API-Key": summary_key})
+        assert response.status_code == 200
+        result = response.json()
+        assert result["total_debates"] == 2
+        assert result["queued_debates"] == 1
+        assert result["completed_debates"] == result["merged_count"] == result["pass_verdicts"] == 1
+        assert result["issue_found_verdicts"] == 0
+
     def test_metrics_endpoint(self, client: TestClient) -> None:
         resp = client.get("/metrics")
         assert resp.status_code == 200

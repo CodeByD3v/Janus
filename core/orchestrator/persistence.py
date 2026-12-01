@@ -105,13 +105,23 @@ def _persist_session_start(
     with get_session() as db:
         session = db.query(DebateSession).filter_by(id=debate_id).first()
         if session is not None:
-            session.status = "running"  # type: ignore[assignment]
-            session.repo_ref = repo_dir  # type: ignore[assignment]
-            session.target_file = target_file  # type: ignore[assignment]
-            session.ticket = ticket  # type: ignore[assignment]
+            columns = DebateSession.__table__.c
+            values: dict[Any, Any] = {
+                "status": "running",
+                "repo_ref": repo_dir,
+                "target_file": target_file,
+                "ticket": ticket,
+                "updated_at": datetime.now(UTC),
+            }
             if tenant_id is not None:
-                session.tenant_id = tenant_id  # type: ignore[assignment]
-            session.updated_at = datetime.now(UTC)  # type: ignore[assignment]
+                values["tenant_id"] = tenant_id
+            updated = (
+                db.query(DebateSession)
+                .filter(columns.id == debate_id, columns.status.in_(("queued", "running")))
+                .update(values, synchronize_session=False)
+            )
+            if not updated:
+                return
         else:
             session = DebateSession(
                 id=debate_id,
@@ -131,6 +141,13 @@ def _persist_round(
 ) -> None:
     """Persist a single round's data immediately after it completes."""
     with get_session() as db:
+        updated = (
+            db.query(DebateSession)
+            .filter_by(id=debate_id, status="running")
+            .update({"updated_at": datetime.now(UTC)}, synchronize_session=False)
+        )
+        if not updated:
+            return
         db_round = Round(
             session_id=debate_id,
             round_num=round_log.round_num,
@@ -168,17 +185,26 @@ def _persist_session_end(
     if error_message:
         status = "error"
     with get_session() as db:
-        session = db.query(DebateSession).filter_by(id=debate_id).first()
-        if session:
-            session.status = status  # type: ignore[assignment]
-            session.merged = merged  # type: ignore[assignment]
-            session.final_gate_json = json.dumps(final_gate)  # type: ignore[assignment]
-            session.cost_json = json.dumps(cost) if cost else None  # type: ignore[assignment]
-            session.sandbox_path = sandbox_path  # type: ignore[assignment]
-            session.error_message = error_message  # type: ignore[assignment]
-            session.reviewer_verdict = reviewer_verdict  # type: ignore[assignment]
-            session.needs_human_review = needs_human_review  # type: ignore[assignment]
-            session.updated_at = datetime.now(UTC)  # type: ignore[assignment]
+        updated = (
+            db.query(DebateSession)
+            .filter_by(id=debate_id, status="running")
+            .update(
+                {
+                    "status": status,
+                    "merged": merged,
+                    "final_gate_json": json.dumps(final_gate),
+                    "cost_json": json.dumps(cost) if cost else None,
+                    "sandbox_path": sandbox_path,
+                    "error_message": error_message,
+                    "reviewer_verdict": reviewer_verdict,
+                    "needs_human_review": needs_human_review,
+                    "updated_at": datetime.now(UTC),
+                },
+                synchronize_session=False,
+            )
+        )
+    if not updated:
+        return
     logger.info(
         "debate_session_completed",
         debate_id=debate_id,

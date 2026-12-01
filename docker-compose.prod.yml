@@ -32,23 +32,37 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: "postgresql+psycopg2://janus:janus@db:5432/janus"
+      DATABASE_URL: "postgresql+psycopg2://janus@db:5432/janus"
+      PGPASSWORD: "${POSTGRES_PASSWORD:-janus}"
       GOOGLE_API_KEY: "${GOOGLE_API_KEY:-}"
       GOOGLE_API_KEYS: "${GOOGLE_API_KEYS:-}"
+      COHERE_API_KEY: "${COHERE_API_KEY:-}"
+      NVIDIA_API_KEY: "${NVIDIA_API_KEY:-}"
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       API_KEYS: "${API_KEYS}"
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      GITHUB_WEBHOOK_SECRET: "${GITHUB_WEBHOOK_SECRET:-}"
+      GITHUB_APP_PRIVATE_KEY: "${GITHUB_APP_PRIVATE_KEY:-}"
+      GITHUB_APP_ID: "${GITHUB_APP_ID:-}"
+      BYOK_ENCRYPTION_KEY: "${BYOK_ENCRYPTION_KEY:-}"
       ADMIN_API_KEYS: "${ADMIN_API_KEYS:-}"
       ALLOWED_REPO_ROOTS: "${ALLOWED_REPO_ROOTS:-/app/repos}"
       GITHUB_REPO_CACHE_DIR: "/app/repos/.github-cache"
-      USE_CONTAINERIZED_GATE: "true"
-      SANDBOX_IMAGE: "${REGISTRY:-ghcr.io}/${IMAGE_PREFIX}/sandbox:${IMAGE_TAG:-latest}"
-      CHROMA_PERSIST_DIR: "/app/chroma_store"
+      USE_CONTAINERIZED_GATE: "false"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
     volumes:
-      - chroma_store:/app/chroma_store
       - repo_cache:/app/repos
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     restart: unless-stopped
 
   # ── Background worker ──────────────────────────────────────
@@ -62,10 +76,21 @@ services:
     image: "${REGISTRY:-ghcr.io}/${IMAGE_PREFIX}/service:${IMAGE_TAG:-latest}"
     command: ["python", "-m", "core.worker"]
     environment:
-      DATABASE_URL: "postgresql+psycopg2://janus:janus@db:5432/janus"
+      DATABASE_URL: "postgresql+psycopg2://janus@db:5432/janus"
+      PGPASSWORD: "${POSTGRES_PASSWORD:-janus}"
       GOOGLE_API_KEY: "${GOOGLE_API_KEY:-}"
       GOOGLE_API_KEYS: "${GOOGLE_API_KEYS:-}"
+      COHERE_API_KEY: "${COHERE_API_KEY:-}"
+      NVIDIA_API_KEY: "${NVIDIA_API_KEY:-}"
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       API_KEYS: "${API_KEYS}"
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      GITHUB_WEBHOOK_SECRET: "${GITHUB_WEBHOOK_SECRET:-}"
+      GITHUB_APP_PRIVATE_KEY: "${GITHUB_APP_PRIVATE_KEY:-}"
+      GITHUB_APP_ID: "${GITHUB_APP_ID:-}"
+      BYOK_ENCRYPTION_KEY: "${BYOK_ENCRYPTION_KEY:-}"
       ALLOWED_REPO_ROOTS: "${ALLOWED_REPO_ROOTS:-/app/repos}"
       GITHUB_REPO_CACHE_DIR: "/app/repos/.github-cache"
       USE_CONTAINERIZED_GATE: "true"
@@ -96,7 +121,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: janus
-      POSTGRES_PASSWORD: janus
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-janus}"
       POSTGRES_DB: janus
     volumes:
       - pgdata:/var/lib/postgresql/data

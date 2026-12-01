@@ -136,13 +136,17 @@ export ALLOWED_REPO_ROOTS=$(pwd)
 python -m core.worker
 ```
 
+The API reports finished worker outcomes as `status=completed` and carries
+the outcome separately in `merged`. The list endpoint still accepts
+`status=merged` and `status=rejected` for precise outcome filtering.
+
 Both processes must point at the **same** `DATABASE_URL` — they only ever
 communicate through the database, never directly (see
 `docs/ARCHITECTURE.md` §2).
 
 ### 4.4 Seeding / growing the retrieval store
 
-Auto-seeded on first boot from `data/real_catch_examples.seed.jsonl` — no
+Auto-seeded when a worker first starts from `data/real_catch_examples.seed.jsonl` — no
 action needed for a first run. To add more curated examples later, without
 downtime:
 
@@ -403,9 +407,9 @@ full VM reasoning and required GitHub secrets.
 ### 6.3 Kubernetes alternative (`k8s/`)
 
 The Kubernetes path is an explicit alternative, not part of the current SSH
-workflow. It uses one API replica until Chroma multiwriter behavior is proven,
+workflow. It uses one API replica with process-local rate limits,
 one worker on a dedicated tainted Docker-socket node pool, RWX claims for the
-shared Chroma/repository-cache volumes, and a service image containing the
+a worker Chroma volume and a shared repository-cache volume, and a service image containing the
 Docker CLI. The API overrides `USE_CONTAINERIZED_GATE=false`; only the worker
 uses the host socket.
 
@@ -504,7 +508,7 @@ Grouped as in `core/config.py`. `—` means no default (empty string), not
 |---|---|---|
 | `CHROMA_PERSIST_DIR` | `./chroma_store` | |
 | `CHROMA_COLLECTION` | `real_catch_examples` | |
-| `SEED_DATA_PATH` | `core/data/real_catch_examples.seed.jsonl` | |
+| `SEED_DATA_PATH` | `data/real_catch_examples.seed.jsonl` | |
 | `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Downloaded once on first use, cached after |
 
 ### Repository-context retrieval
