@@ -152,6 +152,7 @@ def _persist_round(
             session_id=debate_id,
             round_num=round_log.round_num,
             patch_text=round_log.patch_text,
+            patch_diff=round_log.patch_diff,
             reviewer_text=round_log.reviewer_text,
             gate_result_json=json.dumps(round_log.gate_result),
             retrieved_example_ids_json=json.dumps(round_log.retrieved_example_ids),

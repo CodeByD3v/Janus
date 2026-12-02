@@ -32,7 +32,7 @@ from core.orchestrator.persistence import (
     _persist_session_start,
     _persist_with_timeout,
 )
-from core.orchestrator.verdict import _extract_code, _parse_verdict
+from core.orchestrator.verdict import _build_patch_diff, _extract_code, _parse_verdict
 from core.path_safety import validate_repo_ref
 
 logger = get_logger(__name__)
@@ -512,7 +512,11 @@ async def _run_debate_inner(
             await close_agent_toolsets(patcher_agent)
             break
 
-        current_code, extraction_failed = _extract_code(patch_text, current_code)
+        previous_code = current_code
+        current_code, extraction_failed = _extract_code(patch_text, previous_code)
+        patch_diff = None
+        if not extraction_failed:
+            patch_diff = await asyncio.to_thread(_build_patch_diff, previous_code, current_code)
 
         target_path.write_text(current_code)
 
@@ -551,6 +555,7 @@ async def _run_debate_inner(
             round_log = RoundLog(
                 round_num=round_num,
                 patch_text=patch_text,
+                patch_diff=patch_diff,
                 reviewer_text="",
                 gate_result=gate_result,
                 reviewer_verdict=ReviewerVerdict.ISSUE_FOUND.value,
@@ -597,6 +602,7 @@ async def _run_debate_inner(
 
             round_num=round_num,
             patch_text=patch_text,
+            patch_diff=patch_diff,
             reviewer_text=reviewer_text,
             gate_result=gate_result,
             reviewer_verdict=verdict.value,
