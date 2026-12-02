@@ -280,6 +280,23 @@ their full history as a backlog of events on connection.
 
 ---
 
+#### Workflow graph
+
+Open a debate and select **Graph** for the read-only execution canvas, or
+**Timeline** for round details. **Workflow demo** on the Overview page opens
+a two-round sample with search, an inspector, and replay.
+
+![Janus workflow graph sample](assets/workflow-graph.png)
+
+The graph client reads role-scoped snapshots and resumes the node event
+stream from its last sequence when graph endpoints are available. The
+current backend serves round summaries, so the dashboard labels those
+graphs **Reconstructed from summary** and uses recorded rounds as they
+arrive. Step-by-step live data requires the graph event endpoints and worker
+instrumentation.
+
+Run the dashboard checks with `npm test` and `npm run build` from `web/`.
+
 ## Architecture
 
 | Concept | Implementation |
