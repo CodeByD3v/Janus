@@ -182,6 +182,7 @@ class Round(Base):
     )
     round_num: int = Column(Integer, nullable=False)  # type: ignore[assignment]
     patch_text: str = Column(Text, nullable=False, default="")  # type: ignore[assignment]
+    patch_diff: str | None = Column(Text, nullable=True)  # type: ignore[assignment]
     reviewer_text: str = Column(Text, nullable=False, default="")  # type: ignore[assignment]
     gate_result_json: str | None = Column(Text, nullable=True)  # type: ignore[assignment]
     retrieved_example_ids_json: str | None = Column(Text, nullable=True)  # type: ignore[assignment]
@@ -241,6 +242,7 @@ class Round(Base):
         return {
             "round_num": self.round_num,
             "patch_text": self.patch_text,
+            "patch_diff": self.patch_diff,
             "reviewer_text": self.reviewer_text,
             "gate_result": self.gate_result,
             "retrieved_example_ids": self.retrieved_example_ids,

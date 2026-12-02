@@ -12,7 +12,9 @@ from fastapi.testclient import TestClient
 
 from api.app import _stream_debate_events, app
 from api.auth import key_store
-from core.orchestrator.persistence import _persist_session_end
+from core.orchestrator.models import RoundLog
+from core.orchestrator.persistence import _persist_round, _persist_session_end
+from core.orchestrator.verdict import _build_patch_diff, _extract_code
 from storage.db import get_session, run_migrations
 from storage.models import DebateSession, Round, WorkerHeartbeat
 
@@ -263,3 +265,46 @@ def test_running_stream_emits_comment_when_idle(monkeypatch):
             await stream.aclose()
 
     assert asyncio.run(first_event()) == ": keep-alive\n\n"
+
+def test_round_rest_and_stream_share_clean_text_and_persisted_diff():
+    debate_id = str(uuid.uuid4())
+    tenant_id = "test-tenant-123"
+    with get_session() as db:
+        db.add(DebateSession(
+            id=debate_id, repo_ref="fixture", target_file="demo.py", ticket="Update fixture",
+            tenant_id=tenant_id, status="running",
+        ))
+
+    windows_path = r"C:\Users\LENOVO\AppData\Local\Temp\adv_review_sandbox_fixture"
+    trace = json.dumps({"arguments": {"repo_dir": windows_path}, "name": "run_candidate_test"})
+    linux_path = "/tmp/adv_review_sandbox_fixture/demo.py"
+    before = f'api_key = "secret-fixture"\npath = {windows_path!r}\nreturn 1\n'
+    after = before.replace("return 1", "return 2")
+    patcher_output = f"```json\n{trace}\n```\n```python\n{after}```"
+    extracted, failed = _extract_code(patcher_output, before)
+    assert not failed and extracted == after
+    diff = _build_patch_diff(before, extracted)
+    _persist_round(debate_id, RoundLog(
+        round_num=1, patch_text=f"Updated.\n{trace}\n{windows_path}",
+        reviewer_text=f"PASS\n```json\n{trace}\n```\nChecked {linux_path}",
+        gate_result={}, patch_diff=diff,
+    ))
+    _persist_session_end(debate_id, True, {}, None, None)
+
+    client = TestClient(app)
+    headers = {"X-API-Key": "test-key"}
+    detail = client.get(f"/debates/{debate_id}", headers=headers)
+    stream = client.get(f"/debates/{debate_id}/stream", headers=headers)
+    assert detail.status_code == stream.status_code == 200
+    round_data = detail.json()["rounds"][0]
+    event = stream.text.split("\n\n", 1)[0]
+    assert event.startswith("event: round\ndata: ")
+    assert round_data == json.loads(event.split("data: ", 1)[1])
+    assert round_data["patch_text"] == "Updated.\n\n[sandbox path redacted]"
+    assert round_data["reviewer_text"] == "PASS\n\nChecked [sandbox path redacted]"
+    assert "-return 1\n+return 2" in round_data["patch_diff"]
+    for response in (detail, stream):
+        assert "run_candidate_test" not in response.text
+        assert "adv_review_sandbox_fixture" not in response.text
+        assert "LENOVO" not in response.text
+        assert "secret-fixture" not in response.text

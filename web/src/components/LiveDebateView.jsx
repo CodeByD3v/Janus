@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import ActivityTimeline from './ActivityTimeline';
+import DiffViewer from './DiffViewer';
 import GateChecklist from './GateChecklist';
 
 export default function LiveDebateView({ debateId, apiKey, isAdmin, onBack }) {
@@ -105,10 +106,12 @@ export default function LiveDebateView({ debateId, apiKey, isAdmin, onBack }) {
                       <p className="whitespace-pre-wrap break-words text-sm text-gray-700">{round.reviewer_text}</p>
                     </div>
                   )}
-                  {round.patch_text && (
+                  {(round.patch_diff != null || round.patch_text) && (
                     <div className="mb-4">
                       <h3 className="mb-1 text-sm font-semibold">Patcher</h3>
-                      <pre className="overflow-auto rounded-lg bg-gray-50 p-3 text-xs">{round.patch_text}</pre>
+                      {round.patch_diff != null
+                        ? <DiffViewer patchDiff={round.patch_diff} filename={debate.target_file} />
+                        : <pre className="overflow-auto rounded-lg bg-gray-50 p-3 text-xs">{round.patch_text}</pre>}
                     </div>
                   )}
                   {round.gate_result?.checks?.length > 0 && (

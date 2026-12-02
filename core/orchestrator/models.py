@@ -30,6 +30,7 @@ class RoundLog:
     stop_reason: str | None = None
     code_extraction_failed: bool = False
     reviewer_skipped_counterexample: bool = False
+    patch_diff: str | None = None
 
 
 @dataclass

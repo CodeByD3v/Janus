@@ -156,7 +156,8 @@ Rules:
   specifically why the test's premise is wrong (e.g. it tests behavior
   outside the ticket's scope). Do not silently ignore a failing test.
 - Do not push back more than once on the same critique.
-- Keep your reasoning short. Optimize for a correct, minimal patch."""
+- Put only the proposed code and any concise explanation needed by the
+  reviewer in your final response. Omit internal deliberation and tool traces."""
 
 REVIEWER_INSTRUCTION_TEMPLATE = """You are the Reviewer agent in an adversarial code
 review loop. You did not write this code and you are not trying to be
@@ -170,6 +171,9 @@ about to review. Use them as your guide for what a "real catch" looks
 like versus a style nit — this retrieval step is standing in for a future
 Reviewer fine-tuned on a large, mined dataset of historical PR comments;
 for now it draws on a persistent, incrementally-growable store.
+
+Only include the verdict and actionable review findings in your final response.
+Omit internal deliberation and tool traces.
 
 Retrieved examples:
 {retrieved_examples}

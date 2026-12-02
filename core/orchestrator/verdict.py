@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+from difflib import unified_diff
 
 from core.observability import get_logger, metrics
 from core.orchestrator.models import ReviewerVerdict
+from core.sanitizer import redact_paths, sanitize_text, strip_fenced_tool_call_blocks
 
 logger = get_logger(__name__)
 
@@ -49,7 +51,7 @@ def _extract_code(text: str, fallback: str) -> tuple[str, bool]:
     Returns (code, extraction_failed). If no code block is found,
     returns the fallback and True so the caller can log the failure.
     """
-    match = CODE_BLOCK_RE.search(text)
+    match = CODE_BLOCK_RE.search(strip_fenced_tool_call_blocks(text))
     if match:
         return match.group(1), False
     logger.warning(
@@ -59,3 +61,17 @@ def _extract_code(text: str, fallback: str) -> tuple[str, bool]:
     )
     metrics.code_extraction_failed.inc()
     return fallback, True
+
+
+def _build_patch_diff(before: str, after: str) -> str:
+    """Capture a redacted diff without storing either full source file."""
+    changes = unified_diff(
+        [redact_paths(sanitize_text(line)) for line in before.splitlines(keepends=True)],
+        [redact_paths(sanitize_text(line)) for line in after.splitlines(keepends=True)],
+        fromfile="before",
+        tofile="after",
+    )
+    return "".join(
+        line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n"
+        for line in changes
+    )

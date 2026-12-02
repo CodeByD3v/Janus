@@ -117,6 +117,7 @@ def run_migrations() -> None:
             "github_installation_id": "INTEGER",
         },
         "debate_rounds": {
+            "patch_diff": "TEXT",
             "reviewer_verdict": "VARCHAR(32)",
             "repo_context_signals_json": "TEXT",
             "stop_reason": "VARCHAR(64)",

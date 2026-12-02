@@ -47,7 +47,7 @@ from api.schemas import (
 )
 from core.config import settings
 from core.observability import get_logger, metrics
-from core.sanitizer import sanitize_text
+from core.sanitizer import clean_llm_text, sanitize_text
 from storage.db import get_session, run_migrations
 from storage.models import DebateSession, Round, WorkerHeartbeat
 
@@ -247,8 +247,9 @@ def list_admin_debates(
 def _build_round_response(round_: Round) -> RoundResponse:
     return RoundResponse(
         round_num=round_.round_num,
-        patch_text=sanitize_text(round_.patch_text),
-        reviewer_text=sanitize_text(round_.reviewer_text),
+        patch_text=clean_llm_text(round_.patch_text),
+        patch_diff=round_.patch_diff,
+        reviewer_text=clean_llm_text(round_.reviewer_text),
         gate_result=round_.gate_result,
         retrieved_example_ids=round_.retrieved_example_ids,
         repo_context_signals=round_.repo_context_signals,
