@@ -140,6 +140,23 @@ The API reports finished worker outcomes as `status=completed` and carries
 the outcome separately in `merged`. The list endpoint still accepts
 `status=merged` and `status=rejected` for precise outcome filtering.
 
+For a Compose deployment, create a dedicated sandbox directory on the Docker
+host before starting the worker. On a rootful Docker host, the worker and
+sandbox images both run as UID/GID 1000.
+
+```bash
+sudo install -d -m 0700 -o 1000 -g 1000 /var/lib/janus/sandboxes
+stat -Lc '%g' /var/run/docker.sock
+```
+
+Set `DOCKER_SOCKET_GID` in the deployment's `.env` to the group reported by
+`stat`. Set `SANDBOX_WORK_ROOT` to use a different absolute host path.
+The worker mounts that directory at the same path so the host daemon can
+bind individual sandboxes. For Docker with user-namespace remapping, use
+the corresponding mapped owner IDs. The host directory and socket must
+both be accessible to the worker. The worker checks the directory and Docker
+connection before starting its heartbeat.
+
 Both processes must point at the **same** `DATABASE_URL` — they only ever
 communicate through the database, never directly (see
 `docs/ARCHITECTURE.md` §2).
@@ -587,7 +604,7 @@ Open `/admin` for the operator dashboard. It displays only non-sensitive debate 
 | Every `POST /debates` returns 422 on `repo_ref` | `ALLOWED_REPO_ROOTS` unset or doesn't cover the path you sent | §3, §8 |
 | Every request returns 401 | `API_KEYS` unset, or the key you're sending doesn't match | §8 |
 | A debate stays `queued` forever | No worker running, or its `DATABASE_URL` doesn't match the API's. After `QUEUED_SESSION_TIMEOUT_MINUTES` (default 60), the sweep marks it `error` and posts a timeout comment on the PR. | §4.3, §8 |
-| A debate stays `running` forever | Check `GET /debates/{id}` for `error_message`; if the worker crashed, `sweep_zombie_sessions` recovers it within `ZOMBIE_SESSION_TIMEOUT_MINUTES` — or you've hit §7. The heartbeat-based healthcheck restarts stalled workers automatically in Docker/k8s. | §7, `docs/Roadmap.md` §2 |
+| A debate stays `running` forever | Check `GET /debates/{id}` for `error_message`; if the worker crashed, `sweep_zombie_sessions` recovers it within `ZOMBIE_SESSION_TIMEOUT_MINUTES` — or you've hit §7. Kubernetes restarts workers that fail the liveness probe. Compose reports an unhealthy worker so the operator can inspect and restart it. | §7, `docs/Roadmap.md` §2 |
 | Worker container keeps restarting | The heartbeat file (`/tmp/janus_worker_heartbeat`) is stale — the event loop is stalling. Enable `DIAGNOSTIC_PERSIST_TRACE=true` and capture the trace log before restart (see §9.1). | §7, §9.1 |
 | GitHub PR still shows "pending" after timeout | The sweep posts a timeout comment and sets commit status to `error`, but only if the worker is alive to run the sweep. If the worker itself is dead, restart it — on first boot it runs an immediate sweep. | §8 |
 | `mypy`/`ruff`/`bandit` "not found" errors from the gate | Running without Docker and without those tools installed locally | §4.3, or set `USE_CONTAINERIZED_GATE=true` with Docker running |

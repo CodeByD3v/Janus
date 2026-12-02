@@ -1350,7 +1350,7 @@ Phase 1 (Reviewer-first)
 
 | Area | Remaining evidence or decision |
 |---|---|
-| Release and recovery | Verify a real Compose rollout and rollback, including host socket permissions, sandbox mounts, health checks, and migration against a copy of the deployed database. Validate the Kubernetes rollout on the target cluster with its RWX storage and dedicated worker node pool. |
+| Release and recovery | Repeat the local Compose rollout and PostgreSQL rollback checks on the deployment host against a copy of the deployed database. Verify that host’s Docker socket group and dedicated sandbox directory. Validate Kubernetes on the target cluster with its RWX storage and dedicated worker node pool. |
 | GitHub App | Exercise denied or rejected outcomes in an installed test App, including a failed gate, `REQUEST_CHANGES`, and a refused merge. Preserve the live happy-path evidence already recorded. |
 | Worker reliability | Capture the intermittent MCP stall with process and thread diagnostics. Heartbeat probes, bounded calls, and stale-session recovery mitigate the symptoms. |
 | Retrieval and scaling | The worker owns the persistent retrieval store. Before adding worker processes or concurrent ingestion against it, validate a supported Chroma topology. Expand the curated retrieval corpus and evaluate it against representative repositories. |

@@ -8,15 +8,15 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM python:3.12-slim AS base
+FROM python:3.12-slim-trixie AS base
 
 LABEL maintainer="janus-team" \
       description="Adversarial code-review service (API + worker + web dashboard)"
 
-# OS-level deps. Debian's docker.io package supplies the Docker CLI used by
-# the worker; the daemon is intentionally not started inside this image.
+# Install the Docker CLI used by workers to talk to the host daemon.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git docker.io \
+    && apt-get install -y --no-install-recommends git docker-cli \
+    && docker --version \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root user
@@ -38,6 +38,8 @@ RUN pip install --no-cache-dir --no-deps --index-url https://download.pytorch.or
 COPY --chown=janus:janus . .
 # Copy compiled web frontend build
 COPY --from=web-builder --chown=janus:janus /app/web/dist ./web/dist
+
+RUN install -d -o janus -g janus /app/repos /app/chroma_store
 
 USER janus
 

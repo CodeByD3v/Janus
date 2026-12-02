@@ -44,6 +44,12 @@ Do not copy a Docker GID from this example to another cluster. If the host
 socket uses an ACL that permits uid/gid 1000, the field may remain empty; verify
 that explicitly before rollout.
 
+Provision `/var/lib/janus/sandboxes` on each dedicated Docker worker node
+with UID/GID 1000 ownership and mode `0700` on rootful Docker. The worker
+mount and host directory use the same absolute path so sandbox containers can
+mount individual review workspaces. Nodes using user-namespace remapping need
+the corresponding mapped owner IDs.
+
 Create the runtime secret through the cluster's secret manager or an
 equivalent sealed-secret workflow. `secret.example.yaml` is a documentation
 template and is intentionally not included in `kustomization.yaml`.

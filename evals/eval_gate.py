@@ -130,6 +130,22 @@ class TestSandboxCopy:
         shutil.rmtree(sandbox)
 
 
+def test_configured_sandbox_root_applies_to_copy_and_validation(tmp_path, monkeypatch):
+    from core import gate, path_safety
+
+    source = tmp_path / "source"
+    source.mkdir()
+    root = tmp_path / "isolated"
+    root.mkdir()
+    monkeypatch.setattr(path_safety, "settings", _settings_with(ALLOWED_REPO_ROOTS=str(tmp_path)))
+    monkeypatch.setattr(gate, "settings", _settings_with(SANDBOX_WORK_ROOT=str(root)))
+    sandbox = sandbox_copy(str(source))
+    assert sandbox.parent == root
+    assert gate._validate_sandbox_path(str(sandbox)) == sandbox
+    assert gate._validate_sandbox_path(str(root)) is None
+    assert gate._validate_sandbox_path(str(source)) is None
+
+
 class TestRepoDirValidation:
     """Covers a finding from a follow-up security audit: every function
     in gate.py is exposed directly as an MCP tool to the Patcher/Reviewer

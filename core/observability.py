@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import threading
 from collections.abc import MutableMapping
@@ -72,7 +73,8 @@ def get_logger(name: str) -> StructuredLogger:
     """Create a structured logger for the given module name."""
     logger = logging.getLogger(name)
     if not logger.handlers:
-        handler = logging.StreamHandler(sys.stdout)
+        stream = sys.stderr if os.environ.get("JANUS_MCP_STDIO") == "1" else sys.stdout
+        handler = logging.StreamHandler(stream)
         handler.setFormatter(StructuredFormatter())
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
