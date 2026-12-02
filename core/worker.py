@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import ModelConfig, settings
+from core.gate import _is_docker_available
 from core.observability import get_logger
 from storage.db import claim_queued_session, get_session, run_migrations, sweep_zombie_session_ids
 from storage.models import DebateSession, WorkerHeartbeat
@@ -185,6 +186,12 @@ class Worker:
     async def start(self) -> None:
         """Main worker loop. Polls for queued sessions and dispatches debates."""
         settings.validate_for_worker()
+        if settings.SANDBOX_WORK_ROOT:
+            root = Path(settings.SANDBOX_WORK_ROOT)
+            if not root.is_absolute() or not root.is_dir() or not os.access(root, os.W_OK | os.X_OK):
+                raise RuntimeError("SANDBOX_WORK_ROOT must be an absolute, writable directory")
+        if settings.USE_CONTAINERIZED_GATE and not await asyncio.to_thread(_is_docker_available):
+            raise RuntimeError("Containerized gate requires an accessible Docker daemon")
         run_migrations()
         from core.retrieval import initialize_store
         initialize_store()

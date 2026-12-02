@@ -65,6 +65,21 @@ def _escape_adk_template_literals(value: str) -> str:
     return value.replace("{", "{\u200b").replace("}", "\u200b}")
 
 
+def _gate_server_env() -> dict[str, str]:
+    """Pass isolation settings to MCP stdio without forwarding service credentials."""
+    return {
+        "JANUS_MCP_STDIO": "1",
+        "ALLOWED_REPO_ROOTS": settings.ALLOWED_REPO_ROOTS,
+        "USE_CONTAINERIZED_GATE": str(settings.USE_CONTAINERIZED_GATE).lower(),
+        "SANDBOX_WORK_ROOT": settings.SANDBOX_WORK_ROOT,
+        "SANDBOX_IMAGE": settings.SANDBOX_IMAGE,
+        "SANDBOX_MEMORY_LIMIT": settings.SANDBOX_MEMORY_LIMIT,
+        "SANDBOX_CPU_LIMIT": settings.SANDBOX_CPU_LIMIT,
+        "SANDBOX_PID_LIMIT": str(settings.SANDBOX_PID_LIMIT),
+        "SANDBOX_TIMEOUT": str(settings.SANDBOX_TIMEOUT),
+    }
+
+
 def _build_toolset(tool_filter: list[str]) -> MCPToolset:
     """Create an MCPToolset owned by one agent instance.
 
@@ -76,6 +91,7 @@ def _build_toolset(tool_filter: list[str]) -> MCPToolset:
             server_params=StdioServerParameters(
                 command=sys.executable,
                 args=[settings.MCP_SERVER_SCRIPT],
+                env=_gate_server_env(),
             ),
             timeout=120,
         ),

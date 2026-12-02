@@ -215,6 +215,7 @@ class Settings:
     )
 
     # --- Sandbox / Gate Execution ---
+    SANDBOX_WORK_ROOT: str = field(default_factory=lambda: _optional("SANDBOX_WORK_ROOT", ""))
     SANDBOX_IMAGE: str = field(
         default_factory=lambda: _optional("SANDBOX_IMAGE", "adv-review-sandbox:latest")
     )

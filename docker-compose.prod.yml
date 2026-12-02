@@ -75,6 +75,8 @@ services:
   worker:
     image: "${REGISTRY:-ghcr.io}/${IMAGE_PREFIX}/service:${IMAGE_TAG:-latest}"
     command: ["python", "-m", "core.worker"]
+    group_add:
+      - "${DOCKER_SOCKET_GID:-1000}"
     environment:
       DATABASE_URL: "postgresql+psycopg2://janus@db:5432/janus"
       PGPASSWORD: "${POSTGRES_PASSWORD:-janus}"
@@ -94,11 +96,18 @@ services:
       ALLOWED_REPO_ROOTS: "${ALLOWED_REPO_ROOTS:-/app/repos}"
       GITHUB_REPO_CACHE_DIR: "/app/repos/.github-cache"
       USE_CONTAINERIZED_GATE: "true"
+      SANDBOX_WORK_ROOT: "${SANDBOX_WORK_ROOT:-/var/lib/janus/sandboxes}"
       SANDBOX_IMAGE: "${REGISTRY:-ghcr.io}/${IMAGE_PREFIX}/sandbox:${IMAGE_TAG:-latest}"
       CHROMA_PERSIST_DIR: "/app/chroma_store"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
     volumes:
       - chroma_store:/app/chroma_store
+      - repo_cache:/app/repos
+      - type: bind
+        source: "${SANDBOX_WORK_ROOT:-/var/lib/janus/sandboxes}"
+        target: "${SANDBOX_WORK_ROOT:-/var/lib/janus/sandboxes}"
+        bind:
+          create_host_path: false
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on:
       db:

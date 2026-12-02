@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import re
 import uuid
 from typing import Any
@@ -29,6 +30,7 @@ from storage.models import DebateSession, GithubInstallation
 logger = get_logger(__name__)
 
 github_router = APIRouter(prefix="/github", tags=["github"])
+_MAX_WEBHOOK_BYTES = 25 * 1024 * 1024
 
 # Matches any of: /janus, /janus review, @janus, @janus review,
 # @janus-code-reviewer-test (or any @username containing 'janus'), etc.
@@ -264,19 +266,27 @@ async def github_webhook(
     x_hub_signature_256: str = Header(default=""),
 ):
     """Handle issue-comment and pull-request webhook events."""
-    payload = await request.body()
     secret = settings.GITHUB_WEBHOOK_SECRET
     if settings.GITHUB_WEBHOOK_SECRET_REQUIRED and not secret:
         logger.error("github_webhook_secret_not_configured")
         raise HTTPException(status_code=503, detail="GitHub webhook integration is not configured")
-    if secret and not _verify_webhook_signature(payload, x_hub_signature_256, secret):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > _MAX_WEBHOOK_BYTES:
+            raise HTTPException(status_code=413, detail="Webhook payload is too large")
+        body.extend(chunk)
+
+    if secret and not _verify_webhook_signature(bytes(body), x_hub_signature_256, secret):
         logger.warning("invalid_github_webhook_signature")
         raise HTTPException(status_code=401, detail="Invalid signature")
 
     try:
-        data = await request.json()
+        data = json.loads(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
+
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Webhook payload must be a JSON object")
 
     action = data.get("action")
     installation = data.get("installation") or {}

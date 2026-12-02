@@ -46,6 +46,8 @@ spec:
             - configMapRef:
                 name: janus-config
           env:
+            - name: SANDBOX_WORK_ROOT
+              value: /var/lib/janus/sandboxes
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -127,6 +129,8 @@ spec:
               mountPath: /app/chroma_store
             - name: repo-cache
               mountPath: /app/repos
+            - name: sandbox-work
+              mountPath: /var/lib/janus/sandboxes
             - name: docker-socket
               mountPath: /var/run/docker.sock
               readOnly: true
@@ -163,6 +167,10 @@ spec:
         - name: repo-cache
           persistentVolumeClaim:
             claimName: janus-repo-cache
+        - name: sandbox-work
+          hostPath:
+            path: /var/lib/janus/sandboxes
+            type: Directory
         - name: docker-socket
           hostPath:
             path: /var/run/docker.sock

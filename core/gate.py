@@ -41,7 +41,7 @@ into sandbox_copy() itself, not any call an agent makes directly):
   run_security_scan, run_full_gate, write_candidate_test,
   run_candidate_test): repo_dir here means a SANDBOX path — output of
   sandbox_copy(), already isolated. These use a looser but still real
-  check: repo_dir must resolve under the OS temp directory. This is
+  check: repo_dir must resolve under the configured sandbox root or OS temp directory. This is
   deliberately looser than requiring the exact "adv_review_sandbox_"
   prefix sandbox_copy() uses, so it doesn't reject legitimate ad hoc temp
   dirs (e.g. pytest's tmp_path fixture) while still fully closing the
@@ -67,8 +67,12 @@ from core.path_safety import validate_repo_ref
 logger = get_logger(__name__)
 
 
+def _sandbox_root() -> Path:
+    return Path(settings.SANDBOX_WORK_ROOT or tempfile.gettempdir()).resolve()
+
+
 def _validate_sandbox_path(repo_dir: str) -> Path | None:
-    """repo_dir must resolve under the OS temp directory. Returns the
+    """repo_dir must resolve under the sandbox root. Returns the
     resolved Path if valid, None otherwise.
 
     See this module's docstring for why this check (rather than
@@ -80,8 +84,8 @@ def _validate_sandbox_path(repo_dir: str) -> Path | None:
         candidate = Path(repo_dir).resolve()
     except (OSError, RuntimeError):
         return None
-    temp_root = Path(tempfile.gettempdir()).resolve()
-    if not candidate.is_relative_to(temp_root):
+    root = _sandbox_root()
+    if candidate == root or not candidate.is_relative_to(root):
         return None
     return candidate
 
@@ -160,7 +164,9 @@ def _run_containerized(
     - Is automatically removed after execution
     """
     effective_timeout = timeout or settings.SANDBOX_TIMEOUT
-    docker_cmd = ["docker", "run", "--rm", "--network", "none", "--memory", settings.SANDBOX_MEMORY_LIMIT, "--cpus", settings.SANDBOX_CPU_LIMIT, "--pids-limit", str(settings.SANDBOX_PID_LIMIT), "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "-v", f"{repo_dir.resolve()}:/workspace:rw", "-w", "/workspace", settings.SANDBOX_IMAGE, *cmd]
+    source = str(repo_dir.resolve()).replace('"', '""')
+    mount = f'type=bind,"source={source}",target=/workspace'
+    docker_cmd = ["docker", "run", "--rm", "--network", "none", "--memory", settings.SANDBOX_MEMORY_LIMIT, "--cpus", settings.SANDBOX_CPU_LIMIT, "--pids-limit", str(settings.SANDBOX_PID_LIMIT), "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--mount", mount, "-w", "/workspace", settings.SANDBOX_IMAGE, *cmd]
 
     try:
         proc = subprocess.run(
@@ -274,7 +280,7 @@ def sandbox_copy(repo_dir: str) -> Path:
     an invalid repo_dir, matching validate_repo_ref's own contract.
     """
     validate_repo_ref(repo_dir)
-    tmp = Path(tempfile.mkdtemp(prefix="adv_review_sandbox_"))
+    tmp = Path(tempfile.mkdtemp(prefix="adv_review_sandbox_", dir=_sandbox_root()))
     shutil.copytree(repo_dir, tmp, dirs_exist_ok=True)
     logger.info("sandbox_created", source=repo_dir, sandbox=str(tmp))
     return tmp
