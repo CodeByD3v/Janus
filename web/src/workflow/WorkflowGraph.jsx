@@ -194,7 +194,6 @@ function Canvas({ nodes, feed, debate, demo, replay, recordedCount }) {
   const [raw, setRaw] = useState(false);
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
-  const [copied, setCopied] = useState('');
   const [copyError, setCopyError] = useState(false);
   const [time, setTime] = useState(Date.now);
   const lastNode = useRef(null);
@@ -282,7 +281,6 @@ function Canvas({ nodes, feed, debate, demo, replay, recordedCount }) {
   const copy = useCallback(async (value) => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopied(value);
       setCopyError(false);
     } catch {
       setCopyError(true);
@@ -333,7 +331,7 @@ function Canvas({ nodes, feed, debate, demo, replay, recordedCount }) {
       width: NODE_WIDTH, measured: measurements[event.node_id], draggable: false, selected: selected === event.node_id, zIndex: expanded === event.node_id ? 4 : 2,
       ariaLabel: `${event.label || humanize(event.kind)}, ${event.round == null ? '' : `round ${event.round}, `}${humanize(status)}${duration == null ? '' : `, ${Math.floor(duration / 1000)} seconds`}`,
       data: {
-        event, status, duration, openInspector, copy, copied, setExpanded,
+        event, status, duration, openInspector, copy, setExpanded,
         expanded: expanded === event.node_id, branches: branches[event.node_id] || {},
         dimmed: Boolean(search && !matchIds.has(event.node_id)),
         pendingParent: pendingParents.has(event.node_id),

@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import {
-  ArrowUpRight, Braces, Check, Circle, AlertCircle, Clock3, Copy, FileCode2,
+  ArrowUpRight, Braces, Check, Circle, AlertCircle, Clock3, FileCode2,
   Fingerprint, GitBranch, GitMerge, Layers3, MoreHorizontal, Play, Send,
   ShieldCheck, SkipForward, Workflow, X,
 } from 'lucide-react';
@@ -63,7 +63,7 @@ export function NodePreview({ event, side }) {
 }
 
 export const WorkflowNode = memo(function WorkflowNode({ data, selected }) {
-  const { event, status, duration, branches, openInspector, copy, copied, expanded, setExpanded } = data;
+  const { event, status, duration, branches, openInspector, copy, expanded, setExpanded } = data;
   const [side, setSide] = useState('input');
   const [menu, setMenu] = useState(false);
   const label = event.label || humanize(event.kind) || 'Workflow step';
@@ -128,12 +128,6 @@ export const WorkflowNode = memo(function WorkflowNode({ data, selected }) {
           </div>
         )}
       </div>
-      <footer className="wf-node-footer">
-        <span title={event.node_id}>Node ID · {event.node_id}</span>
-        <button type="button" title={`Copy ${event.node_id}`} className="wf-icon-button nodrag" onClick={() => copy(event.node_id)}>
-          {copied === event.node_id ? <Check size={13} /> : <Copy size={13} />}
-        </button>
-      </footer>
     </article>
   );
 });
