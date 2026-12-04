@@ -56,6 +56,16 @@ class GithubInstallation(Base):
     created_at: datetime = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC))  # type: ignore[assignment]
 
 
+class GithubWebhookDelivery(Base):
+    """Committed in the same transaction as the delivery's side effect."""
+
+    __tablename__ = "github_webhook_deliveries"
+    payload_digest: str = Column(String(64), primary_key=True)  # type: ignore[assignment]
+    delivery_id: str | None = Column(String(128), unique=True)  # type: ignore[assignment]
+    debate_id: str | None = Column(String(36), index=True)  # type: ignore[assignment]
+    auto_merge_allowed: bool = Column(Boolean, nullable=False, default=False)  # type: ignore[assignment]
+
+
 class DebateSession(Base):
     """A single adversarial code review debate."""
 

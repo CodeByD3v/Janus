@@ -8,6 +8,7 @@ fails closed instead of silently enqueueing an unverifiable review.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -19,25 +20,28 @@ from typing import Any
 import httpx
 import yaml
 from fastapi import APIRouter, Header, HTTPException, Request
+from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 
+from core.auto_merge import should_auto_merge
 from core.config import settings
 from core.github_credentials import github_headers
 from core.observability import get_logger
 from core.path_safety import looks_like_path_traversal
-from storage.db import get_session
-from storage.models import DebateSession, GithubInstallation
+from core.repo_config import RepoConfig
+from storage.db import get_session, github_installation_tenant
+from storage.models import DebateSession, GithubInstallation, GithubWebhookDelivery
 
 logger = get_logger(__name__)
 
 github_router = APIRouter(prefix="/github", tags=["github"])
-_MAX_WEBHOOK_BYTES = 25 * 1024 * 1024
+_MAX_WEBHOOK_BYTES = 2 * 1024 * 1024
+_MAX_REPO_CONFIG_BYTES = 64 * 1024
+_COMMIT_SHA_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.IGNORECASE)
+_REPO_NAME_RE = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
 
-# Matches any of: /janus, /janus review, @janus, @janus review,
-# @janus-code-reviewer-test (or any @username containing 'janus'), etc.
-# Case-insensitive. The word "review" after the trigger is optional.
 _JANUS_TRIGGER_RE = re.compile(
-    r"(?:^|\s)(?:[/@])(?:janus\b[\w-]*)"    # /janus or @janus or @janus-bot-name
-    r"(?:\s+review)?",                        # optional " review" suffix
+    r"(?:^|\s)(?:/janus|@janus(?:-code-reviewer(?:-test)?)?)(?=\s|$)",
     re.IGNORECASE,
 )
 
@@ -81,7 +85,6 @@ def _github_get(
                 "github_api_error",
                 path=path,
                 status_code=response.status_code,
-                body=response.text[:200],
             )
             return None
         return response.json()
@@ -105,7 +108,9 @@ def _get_primary_target_file(
     if not isinstance(files, list):
         return None
     for item in files:
-        filename = item.get("filename", "") if isinstance(item, dict) else ""
+        if not isinstance(item, dict) or item.get("status") == "removed":
+            continue
+        filename = item.get("filename", "")
         if not isinstance(filename, str) or looks_like_path_traversal(filename):
             continue
         if any(filename.lower().endswith(ext) for ext in SUPPORTED_EXTENSIONS):
@@ -120,8 +125,15 @@ def _repo_trigger_is_automatic(
     tenant_id: str | None = None,
 ) -> bool:
     """Read janus.yaml at the reviewed ref and require trigger: automatic."""
-    if not commit_sha:
-        return False
+    policy = _repo_config_for_ref(pr_repo, commit_sha, installation_id, tenant_id)
+    return policy is not None and policy.trigger == "automatic"
+
+
+def _repo_config_for_ref(
+    pr_repo: str, commit_sha: str | None, installation_id: int | None, tenant_id: str | None
+) -> RepoConfig | None:
+    if not isinstance(commit_sha, str) or not _COMMIT_SHA_RE.fullmatch(commit_sha):
+        return None
     resource = _github_get(
         f"/repos/{pr_repo}/contents/janus.yaml",
         params={"ref": commit_sha},
@@ -129,14 +141,18 @@ def _repo_trigger_is_automatic(
         tenant_id=tenant_id,
     )
     if not isinstance(resource, dict) or resource.get("encoding") != "base64":
-        return False
+        return None
     try:
-        content = base64.b64decode(resource.get("content", ""), validate=True).decode("utf-8")
-        raw = yaml.safe_load(content) or {}
-        return isinstance(raw, dict) and raw.get("trigger", "manual") == "automatic"
+        encoded = resource.get("content")
+        if not isinstance(encoded, str) or len(encoded) > _MAX_REPO_CONFIG_BYTES * 2:
+            return None
+        content = base64.b64decode("".join(encoded.split()), validate=True)
+        if len(content) > _MAX_REPO_CONFIG_BYTES:
+            return None
+        return RepoConfig.from_mapping(yaml.safe_load(content) or {})
     except (ValueError, UnicodeDecodeError, yaml.YAMLError) as exc:
         logger.warning("github_janus_config_invalid", repo=pr_repo, error=str(exc))
-        return False
+        return None
 
 
 def _post_commit_status(
@@ -264,6 +280,7 @@ async def github_webhook(
     request: Request,
     x_github_event: str = Header(default=""),
     x_hub_signature_256: str = Header(default=""),
+    x_github_delivery: str = Header(default="", max_length=128),
 ):
     """Handle issue-comment and pull-request webhook events."""
     secret = settings.GITHUB_WEBHOOK_SECRET
@@ -288,15 +305,63 @@ async def github_webhook(
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="Webhook payload must be a JSON object")
 
+    if x_github_event not in {"installation", "issue_comment", "pull_request"}:
+        return {"status": "ignored"}
+    if not secret:
+        raise HTTPException(status_code=503, detail="GitHub webhook integration is not configured")
+
+    payload_digest = hashlib.sha256(body).hexdigest()
+    return await asyncio.to_thread(
+        _process_delivery, data, x_github_event, x_github_delivery or None, payload_digest
+    )
+
+
+def _existing_delivery(delivery_id: str | None, payload_digest: str) -> dict[str, Any] | None:
+    with get_session() as db:
+        query = db.query(GithubWebhookDelivery)
+        columns = GithubWebhookDelivery.__table__.c
+        match = columns.payload_digest == payload_digest
+        if delivery_id:
+            match = or_(match, columns.delivery_id == delivery_id)
+        stored = query.filter(match).first()
+        if stored is None:
+            return None
+        response = {"status": "duplicate_delivery"}
+        if stored.debate_id:
+            response["debate_id"] = stored.debate_id
+        return response
+
+
+def _process_delivery(
+    data: dict[str, Any], event: str, delivery_id: str | None, payload_digest: str
+) -> dict[str, Any]:
+    duplicate = _existing_delivery(delivery_id, payload_digest)
+    if duplicate:
+        return duplicate
+
+    delivery = GithubWebhookDelivery(payload_digest=payload_digest, delivery_id=delivery_id)
+    try:
+        return _handle_event(data, event, delivery)
+    except IntegrityError:
+        duplicate = _existing_delivery(delivery_id, payload_digest)
+        if duplicate:
+            return duplicate
+        raise
+
+
+def _handle_event(
+    data: dict[str, Any], x_github_event: str, delivery: GithubWebhookDelivery
+) -> dict[str, Any]:
     action = data.get("action")
     installation = data.get("installation") or {}
+    if not isinstance(installation, dict):
+        raise HTTPException(status_code=400, detail="Installation metadata must be an object")
     raw_installation_id = installation.get("id")
-    installation_id = raw_installation_id if isinstance(raw_installation_id, int) else None
-    account = installation.get("account") or {}
-    tenant_id = account.get("login") if isinstance(account.get("login"), str) else None
+    installation_id = raw_installation_id if type(raw_installation_id) is int and 0 < raw_installation_id < 2**31 else None
     pr_repo: str | None = None
     pr_number: int | None = None
     commit_sha: str | None = None
+    base_sha: str | None = None
     ticket_body = ""
     head_repo: str | None = None
     base_repo: str | None = None
@@ -309,11 +374,15 @@ async def github_webhook(
         return {"status": "unverified_installation_ignored"}
 
     if x_github_event == "installation" and action in ("created", "deleted"):
-        if installation_id is None or not tenant_id:
+        account = installation.get("account") or {}
+        login = account.get("login") if isinstance(account, dict) else None
+        if installation_id is None or not isinstance(login, str) or not (0 < len(login) <= 128):
             raise HTTPException(status_code=400, detail="Installation metadata is incomplete")
-        account_type = str(installation.get("account", {}).get("type", "Unknown"))
+        account_type = str(account.get("type", "Unknown"))[:32]
         if action == "created":
             with get_session() as db:
+                db.add(delivery)
+                db.flush()
                 existing = db.query(GithubInstallation).filter_by(
                     installation_id=installation_id
                 ).first()
@@ -321,26 +390,37 @@ async def github_webhook(
                     db.add(
                         GithubInstallation(
                             installation_id=installation_id,
-                            account_login=tenant_id,
+                            account_login=login,
                             account_type=account_type,
-                            tenant_id=tenant_id,
+                            tenant_id=login,
                         )
                     )
                 else:
-                    existing.account_login = tenant_id
+                    existing.account_login = login
                     existing.account_type = account_type
-                    existing.tenant_id = tenant_id
             return {"status": "installation_registered", "installation_id": installation_id}
 
         with get_session() as db:
+            db.add(delivery)
+            db.flush()
             db.query(GithubInstallation).filter_by(
                 installation_id=installation_id
             ).delete(synchronize_session=False)
         return {"status": "installation_revoked", "installation_id": installation_id}
 
+    if installation_id is None:
+        return {"status": "ignored"}
+    tenant_id = github_installation_tenant(installation_id)
+    if not tenant_id:
+        logger.warning("github_event_unregistered_installation", installation_id=installation_id)
+        return {"status": "unverified_installation_ignored"}
+
     if x_github_event == "issue_comment" and action == "created":
-        comment_body = data.get("comment", {}).get("body", "")
-        if not _JANUS_TRIGGER_RE.search(comment_body):
+        comment = data.get("comment") or {}
+        if not isinstance(comment, dict) or comment.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
+            return {"status": "ignored"}
+        comment_body = comment.get("body", "")
+        if not isinstance(comment_body, str) or not _JANUS_TRIGGER_RE.search(comment_body):
             return {"status": "ignored"}
         issue = data.get("issue", {})
         if "pull_request" not in issue:
@@ -355,7 +435,8 @@ async def github_webhook(
                 installation_id=installation_id,
                 tenant_id=tenant_id,
             )
-            if pr_repo and pr_number
+            if isinstance(pr_repo, str) and _REPO_NAME_RE.fullmatch(pr_repo)
+            and type(pr_number) is int and pr_number > 0
             else None
         )
         if isinstance(pr_data, dict):
@@ -364,6 +445,7 @@ async def github_webhook(
             head_repo = (head.get("repo") or {}).get("full_name")
             base_repo = (base.get("repo") or {}).get("full_name")
             commit_sha = head.get("sha")
+            base_sha = base.get("sha")
             pr_branch = head.get("ref")
             pr_author = (pr_data.get("user") or {}).get("login")
 
@@ -372,6 +454,7 @@ async def github_webhook(
         pr_repo = data.get("repository", {}).get("full_name")
         pr_number = pr.get("number")
         commit_sha = (pr.get("head") or {}).get("sha")
+        base_sha = (pr.get("base") or {}).get("sha")
         ticket_body = (pr.get("title") or "") + "\n" + (pr.get("body") or "")
         head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
         base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
@@ -381,12 +464,16 @@ async def github_webhook(
     else:
         return {"status": "ignored"}
 
-    if not pr_repo or not pr_number:
+    if (
+        not isinstance(pr_repo, str) or not _REPO_NAME_RE.fullmatch(pr_repo)
+        or type(pr_number) is not int or pr_number <= 0
+        or not isinstance(commit_sha, str) or not _COMMIT_SHA_RE.fullmatch(commit_sha)
+    ):
         return {"status": "ignored"}
 
     # A missing pair means the event could not be verified. Never treat it as
     # an internal PR merely because the API token or payload is incomplete.
-    if not head_repo or not base_repo:
+    if not head_repo or base_repo != pr_repo:
         logger.warning("github_pr_metadata_unverified", pr_repo=pr_repo, pr_number=pr_number)
         return {"status": "unverified_pr_ignored"}
     if head_repo != base_repo:
@@ -405,14 +492,22 @@ async def github_webhook(
     if not target_file:
         return {"status": "no_supported_source_file"}
 
+    base_policy = _repo_config_for_ref(pr_repo, base_sha, installation_id, tenant_id)
+    if base_policy is not None:
+        delivery.auto_merge_allowed = should_auto_merge(
+            base_policy, merged=True, needs_human_review=False, pr_branch=pr_branch, pr_author=pr_author
+        )
     debate_id = str(uuid.uuid4())
     with get_session() as db:
+        delivery.debate_id = debate_id
+        db.add(delivery)
+        db.flush()
         db.add(
             DebateSession(
                 id=debate_id,
                 repo_ref=pr_repo,
                 target_file=target_file,
-                ticket=ticket_body,
+                ticket=ticket_body[:4096],
                 status="queued",
                 pr_repo=pr_repo,
                 pr_number=pr_number,

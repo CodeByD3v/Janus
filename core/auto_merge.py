@@ -21,6 +21,7 @@ not retroactively fail the debate or gate outcome.
 from __future__ import annotations
 
 import fnmatch
+import re
 from typing import Any
 
 import httpx
@@ -65,7 +66,7 @@ def should_auto_merge(
     if repo_config.auto_merge_branches and (
         not pr_branch
         or not any(
-            fnmatch.fnmatch(pr_branch, pattern)
+            fnmatch.fnmatchcase(pr_branch, pattern)
             for pattern in repo_config.auto_merge_branches
         )
     ):
@@ -107,6 +108,9 @@ def execute_auto_merge(
     does not affect the debate outcome — the PR simply stays open for
     manual merge.
     """
+    if not commit_sha or not re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", commit_sha):
+        logger.warning("auto_merge_missing_reviewed_sha", pr_repo=pr_repo, pr_number=pr_number)
+        return False
     headers = github_headers(
         installation_id,
         tenant_id,
@@ -120,6 +124,7 @@ def execute_auto_merge(
 
     body: dict[str, Any] = {
         "merge_method": merge_method,
+        "sha": commit_sha,
         "commit_title": f"[Janus] Auto-merge PR #{pr_number}",
         "commit_message": (
             "Janus adversarial code review passed.\n"
@@ -127,9 +132,6 @@ def execute_auto_merge(
             "Gate: all checks passed"
         ),
     }
-    if commit_sha:
-        body["sha"] = commit_sha  # Ensures we merge the exact SHA we reviewed
-
     try:
         with httpx.Client(timeout=15.0) as client:
             resp = client.put(url, headers=headers, json=body)
@@ -149,7 +151,6 @@ def execute_auto_merge(
                 pr_repo=pr_repo,
                 pr_number=pr_number,
                 status_code=resp.status_code,
-                detail=resp.text[:300],
             )
         elif resp.status_code == 409:
             # 409 = HEAD has been modified (commit SHA mismatch)
@@ -164,7 +165,6 @@ def execute_auto_merge(
                 pr_repo=pr_repo,
                 pr_number=pr_number,
                 status_code=resp.status_code,
-                detail=resp.text[:300],
             )
     except Exception as e:
         logger.error(

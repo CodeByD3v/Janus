@@ -8,12 +8,13 @@ Endpoints:
 - GET /metrics — Prometheus-compatible metrics
 
 All endpoints require a valid, rate-limited API key via the X-API-Key
-header (except /healthz and /metrics).
+header. The health endpoint is public and metrics require operator credentials.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import subprocess
@@ -22,9 +23,10 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import case, desc, func, or_, text
 from sqlalchemy.orm import Query as ORMQuery
@@ -47,8 +49,8 @@ from api.schemas import (
 )
 from core.config import settings
 from core.observability import get_logger, metrics
-from core.sanitizer import clean_llm_text, sanitize_text
-from storage.db import get_session, run_migrations
+from core.sanitizer import clean_llm_text, redact_paths, sanitize_dict, sanitize_text
+from storage.db import get_session, github_installation_tenant, run_migrations
 from storage.models import DebateSession, Round, WorkerHeartbeat
 
 logger = get_logger(__name__)
@@ -74,6 +76,15 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _request_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": error["loc"], "msg": error["msg"], "type": error["type"]}
+        for error in exc.errors()
+    ]})
+
 
 # CORS: opt-in via CORS_ALLOWED_ORIGINS, disabled by default. Safe to set
 # to "*" specifically because auth here is header-based (X-API-Key), never
@@ -250,7 +261,7 @@ def _build_round_response(round_: Round) -> RoundResponse:
         patch_text=clean_llm_text(round_.patch_text),
         patch_diff=round_.patch_diff,
         reviewer_text=clean_llm_text(round_.reviewer_text),
-        gate_result=round_.gate_result,
+        gate_result=sanitize_dict(round_.gate_result),
         retrieved_example_ids=round_.retrieved_example_ids,
         repo_context_signals=round_.repo_context_signals,
         stop_reason=round_.stop_reason,
@@ -263,6 +274,9 @@ def _build_round_response(round_: Round) -> RoundResponse:
 
 def _build_debate_response(session: DebateSession) -> DebateResponse:
     """Convert a persisted debate and its rounds to the API schema."""
+    cost = session.cost
+    if cost is not None:
+        cost.pop("calls_per_key", None)
     return DebateResponse(
         id=session.id,
         repo_ref=session.repo_ref,
@@ -271,9 +285,9 @@ def _build_debate_response(session: DebateSession) -> DebateResponse:
         status=_public_debate_status(session.status),
         tenant_id=session.tenant_id,
         merged=session.merged,
-        final_gate=session.final_gate,
-        cost=session.cost,
-        error_message=sanitize_text(session.error_message) if session.error_message else None,
+        final_gate=sanitize_dict(session.final_gate) if session.final_gate is not None else None,
+        cost=cost,
+        error_message=redact_paths(sanitize_text(session.error_message)) if session.error_message else None,
         pr_repo=session.pr_repo,
         pr_number=session.pr_number,
         commit_sha=session.commit_sha,
@@ -354,8 +368,8 @@ def _load_debate_events(
             "status": status,
             "merged": session.merged,
             "reviewer_verdict": session.reviewer_verdict,
-            "error_message": sanitize_text(session.error_message),
-            "final_gate": session.final_gate,
+            "error_message": redact_paths(sanitize_text(session.error_message)),
+            "final_gate": sanitize_dict(session.final_gate) if session.final_gate is not None else None,
             "updated_at": session.updated_at.isoformat() if session.updated_at else None,
         }
 
@@ -649,10 +663,18 @@ def create_debate(
     instead, so a slow query here can never freeze the whole server.
     """
     debate_id = str(uuid.uuid4())
+    if body.github_installation_id is not None and (
+        github_installation_tenant(body.github_installation_id) != tenant_id
+    ):
+        raise HTTPException(status_code=403, detail="GitHub installation is unavailable to this tenant")
     encrypted_model_api_key = None
     if body.model_api_key is not None:
         from core.credentials import encrypt_secret
-        encrypted_model_api_key = encrypt_secret(body.model_api_key.get_secret_value())
+        try:
+            encrypted_model_api_key = encrypt_secret(body.model_api_key.get_secret_value())
+        except RuntimeError:
+            logger.error("debate_model_key_encryption_unavailable", debate_id=debate_id)
+            raise HTTPException(status_code=503, detail="Model credential storage is unavailable") from None
 
     with get_session() as db:
         session = DebateSession(
@@ -774,8 +796,18 @@ def healthz(response: Response) -> HealthResponse:
 
 
 @app.get("/metrics")
-async def metrics_endpoint() -> Response:
+async def metrics_endpoint(
+    request: Request,
+    authorization: str = Header(default=""),
+    x_api_key: str = Header(default=""),
+) -> Response:
     """Prometheus-compatible metrics endpoint."""
+    prefix, _, bearer = authorization.partition(" ")
+    if not (
+        settings.METRICS_BEARER_TOKEN and prefix.casefold() == "bearer"
+        and hmac.compare_digest(settings.METRICS_BEARER_TOKEN.encode(), bearer.encode())
+    ):
+        await require_admin_api_key(request, x_api_key)
     return Response(
         content=metrics.prometheus_text(),
         media_type="text/plain; version=0.0.4; charset=utf-8",

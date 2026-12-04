@@ -123,6 +123,9 @@ async def _ask(
 
             return final_text, runner, session_id, key_index
 
+        except asyncio.CancelledError:
+            _circuit_breaker.record_failure()
+            raise
         except Exception as e:
             last_exception = e
             _circuit_breaker.record_failure()
@@ -171,8 +174,8 @@ async def _ask(
                     backoff = 0  # Fresh key from rotation, no wait needed
                 if backoff > 0:
                     await asyncio.sleep(backoff)
-            if not _circuit_breaker.allow_request():
-                break
+                if not _circuit_breaker.allow_request():
+                    break
 
     raise RuntimeError(
         f"LLM call failed after {max_retries} attempts. Last error: {last_exception}"

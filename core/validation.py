@@ -1,11 +1,12 @@
 """validation.py — generic validation runner.
 
-Executes arbitrary shell commands from janus.yaml checks with the same
+Executes argument vectors from janus.yaml checks with the same
 container isolation and path safety that gate.py already provides.
 """
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,16 +25,23 @@ class CheckResult:
     check: str
     passed: bool
     detail: str
+    exit_code: int
+
 
 def run_check(check: CheckConfig, repo_dir: Path) -> CheckResult:
     """Run a single validation check."""
-    # Split the command string into args for subprocess
-    cmd = check.command.split()
+    try:
+        cmd = shlex.split(check.command) if isinstance(check.command, str) else check.command
+        if not cmd or any(not isinstance(arg, str) or "\x00" in arg for arg in cmd) or not cmd[0]:
+            raise ValueError("Invalid arguments")
+    except ValueError:
+        return CheckResult(check.name, False, "Invalid validation command arguments.", 2)
     returncode, output = _run(cmd, cwd=repo_dir, timeout=check.timeout)
     return CheckResult(
         check=check.name,
         passed=(returncode == 0),
         detail=output or "clean",
+        exit_code=returncode,
     )
 
 def run_checks(
@@ -56,6 +64,15 @@ def run_checks(
             }],
         }
 
+    if baseline_repo_dir is not None and _validate_sandbox_path(baseline_repo_dir) is None:
+        return {"passed": False, "checks": [{
+            "check": "baseline_path", "passed": False, "detail": "Invalid baseline sandbox path.",
+        }]}
+    if not config.checks:
+        return {"passed": False, "checks": [{
+            "check": "validation_config", "passed": False, "detail": "No validation checks configured.",
+        }]}
+
     results = []
     for check_config in config.checks:
         candidate = run_check(check_config, Path(repo_dir))
@@ -64,12 +81,10 @@ def run_checks(
             "passed": candidate.passed,
             "detail": candidate.detail,
         }
-        is_test_check = (
-            check_config.name.lower() in {"test", "tests", "pytest"}
-            or "pytest" in check_config.command.lower()
-        )
+        command_text = check_config.command if isinstance(check_config.command, str) else " ".join(check_config.command)
+        is_test_check = check_config.name.lower() in {"test", "tests", "pytest"} or "pytest" in command_text.lower()
         if is_test_check:
-            candidate_dict["failure_ids"] = _pytest_failure_ids(candidate.detail)
+            candidate_dict["failure_ids"] = _pytest_failure_ids(candidate.detail) if candidate.exit_code == 1 else []
 
         if baseline_repo_dir is not None and is_test_check:
             baseline = run_check(check_config, Path(baseline_repo_dir))
@@ -77,7 +92,7 @@ def run_checks(
                 "check": baseline.check,
                 "passed": baseline.passed,
                 "detail": baseline.detail,
-                "failure_ids": _pytest_failure_ids(baseline.detail),
+                "failure_ids": _pytest_failure_ids(baseline.detail) if baseline.exit_code == 1 else [],
             }
             candidate_dict = compare_test_results(baseline_dict, candidate_dict)
 

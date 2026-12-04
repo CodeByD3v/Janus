@@ -26,11 +26,16 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
-from typing import Any
+from time import monotonic
+from typing import Any, cast
+
+from sqlalchemy import Table
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from core.observability import get_logger
 from core.orchestrator.models import RoundLog
-from storage.db import get_session
+from storage.db import get_session, session_write_deadline
 from storage.models import DebateSession, Round
 
 logger = get_logger(__name__)
@@ -46,17 +51,15 @@ async def _persist_with_timeout(
 ) -> bool:
     """Run a synchronous persistence function in a thread, with a timeout.
 
-    Returns True on success. On timeout or any exception, logs clearly
-    and returns False rather than raising — a failed/slow persistence
-    call must not crash the whole debate; the caller already has its own
-    fallback behavior (e.g. run_debate returning a DebateResult even if
-    its final DB write didn't land).
+    Returns True on success. Timeout, write rejection, and exceptions return
+    False so the caller can stop the debate or report the persistence failure.
     """
+    deadline = session_write_deadline.set(monotonic() + timeout)
     try:
-        await asyncio.wait_for(
+        result = await asyncio.wait_for(
             asyncio.to_thread(fn, *args, **kwargs), timeout=timeout
         )
-        return True
+        return result is not False
     except TimeoutError:
         logger.error(
 
@@ -72,6 +75,8 @@ async def _persist_with_timeout(
             exc_info=True,
         )
         return False
+    finally:
+        session_write_deadline.reset(deadline)
 
 
 def _persist_session_start(
@@ -80,7 +85,7 @@ def _persist_session_start(
     target_file: str,
     ticket: str,
     tenant_id: str | None = None,
-) -> None:
+) -> bool:
     """Create or update the DebateSession row to reflect a debate starting.
 
     This is an UPSERT, not an unconditional insert — a real, verified
@@ -103,42 +108,34 @@ def _persist_session_start(
     — both call shapes are real and supported.
     """
     with get_session() as db:
-        session = db.query(DebateSession).filter_by(id=debate_id).first()
-        if session is not None:
-            columns = DebateSession.__table__.c
-            values: dict[Any, Any] = {
-                "status": "running",
-                "repo_ref": repo_dir,
-                "target_file": target_file,
-                "ticket": ticket,
-                "updated_at": datetime.now(UTC),
-            }
-            if tenant_id is not None:
-                values["tenant_id"] = tenant_id
-            updated = (
-                db.query(DebateSession)
-                .filter(columns.id == debate_id, columns.status.in_(("queued", "running")))
-                .update(values, synchronize_session=False)
-            )
-            if not updated:
-                return
-        else:
-            session = DebateSession(
-                id=debate_id,
-                repo_ref=repo_dir,
-                target_file=target_file,
-                ticket=ticket,
-                status="running",
-                tenant_id=tenant_id,
-            )
-            db.add(session)
+        table = cast(Table, DebateSession.__table__)
+        columns = table.c
+        values: dict[Any, Any] = {
+            "status": "running",
+            "repo_ref": repo_dir,
+            "target_file": target_file,
+            "ticket": ticket,
+            "updated_at": datetime.now(UTC),
+        }
+        updated = (
+            db.query(DebateSession)
+            .filter(columns.id == debate_id, columns.status.in_(("queued", "running")), columns.tenant_id == tenant_id)
+            .update(values, synchronize_session=False)
+        )
+        if not updated:
+            insert = sqlite_insert(table) if db.get_bind().dialect.name == "sqlite" else postgres_insert(table)
+            statement = (insert.values(id=debate_id, tenant_id=tenant_id, **values)
+                         .on_conflict_do_nothing(index_elements=[columns.id]).returning(columns.id))
+            if db.scalar(statement) is None:
+                return False
     logger.info("debate_session_persisted", debate_id=debate_id, status="running")
+    return True
 
 
 def _persist_round(
     debate_id: str,
     round_log: RoundLog,
-) -> None:
+) -> bool:
     """Persist a single round's data immediately after it completes."""
     with get_session() as db:
         updated = (
@@ -147,7 +144,10 @@ def _persist_round(
             .update({"updated_at": datetime.now(UTC)}, synchronize_session=False)
         )
         if not updated:
-            return
+            return False
+        existing = db.query(Round).filter_by(session_id=debate_id, round_num=round_log.round_num).first()
+        if existing is not None:
+            return True
         db_round = Round(
             session_id=debate_id,
             round_num=round_log.round_num,
@@ -169,6 +169,7 @@ def _persist_round(
         round_num=round_log.round_num,
         stop_reason=round_log.stop_reason,
     )
+    return True
 
 
 def _persist_session_end(
@@ -180,7 +181,7 @@ def _persist_session_end(
     error_message: str | None = None,
     reviewer_verdict: str | None = None,
     needs_human_review: bool = False,
-) -> None:
+) -> bool:
     """Update the DebateSession with final results."""
     status = "merged" if merged else "rejected"
     if error_message:
@@ -199,13 +200,14 @@ def _persist_session_end(
                     "error_message": error_message,
                     "reviewer_verdict": reviewer_verdict,
                     "needs_human_review": needs_human_review,
+                    "model_api_key_encrypted": None,
                     "updated_at": datetime.now(UTC),
                 },
                 synchronize_session=False,
             )
         )
     if not updated:
-        return
+        return False
     logger.info(
         "debate_session_completed",
         debate_id=debate_id,
@@ -214,3 +216,4 @@ def _persist_session_end(
         reviewer_verdict=reviewer_verdict,
         needs_human_review=needs_human_review,
     )
+    return True

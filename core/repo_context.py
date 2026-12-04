@@ -10,6 +10,7 @@ a debate.
 from __future__ import annotations
 
 import ast
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -17,6 +18,7 @@ from typing import Any
 
 from core.config import settings
 from core.observability import get_logger
+from core.path_safety import looks_like_path_traversal
 from core.repo_config import load_repo_config
 
 logger = get_logger(__name__)
@@ -132,6 +134,7 @@ def _source_files_for_target(
         path
         for path in candidates
         if path.is_file()
+        and path.resolve().is_relative_to(repo_dir.resolve())
         and path.resolve() != target_path
         and ".git" not in path.parts
         and not any(part.startswith(".") for part in path.relative_to(repo_dir).parts)
@@ -208,7 +211,10 @@ def _find_call_graph_neighbors(
     if defined_here:
         for path in _source_files_for_target(repo_dir, target_file, max_files_scanned):
             try:
-                text = path.read_text(encoding="utf-8")
+                with path.open(encoding="utf-8") as source:
+                    text = source.read(256_001)
+                if len(text) > 256_000:
+                    continue
             except (UnicodeDecodeError, OSError):
                 continue
             if path.suffix.lower() == ".py":
@@ -241,6 +247,8 @@ def _find_prior_fixes(
     max_entries: int | None = None,
 ) -> list[dict[str, str]]:
     """Return recent fix-like commits touching ``target_file``."""
+    if looks_like_path_traversal(target_file) or not (repo_dir / target_file).resolve().is_relative_to(repo_dir.resolve()):
+        return []
     if max_entries is None:
         max_entries = settings.REPO_CONTEXT_MAX_PRIOR_FIXES
     keywords = [
@@ -249,7 +257,7 @@ def _find_prior_fixes(
         if item.strip()
     ]
     log_output = _run_git(
-        ["log", f"-{max_entries * 4}", "--pretty=format:%H|%s", "--", target_file],
+        ["--literal-pathspecs", "log", f"-{max_entries * 4}", "--pretty=format:%H|%s", "--", target_file],
         cwd=repo_dir,
     )
     entries: list[dict[str, str]] = []
@@ -292,24 +300,26 @@ def _find_test_conventions(
             if item.strip()
         ]
 
-    tests_dir = next(
-        (repo_dir / name for name in test_patterns if (repo_dir / name).is_dir()),
-        None,
-    )
+    root = repo_dir.resolve()
+    tests_dir = next((
+        candidate for name in test_patterns if not looks_like_path_traversal(name)
+        and (candidate := (root / name).resolve()).is_relative_to(root) and candidate.is_dir()
+    ), None)
     if tests_dir is None:
         return []
 
     stem = Path(target_file).stem.lower()
     samples: list[str] = []
     for path in _test_file_candidates(tests_dir):
-        if stem and stem in path.stem.lower():
+        if (stem and stem in path.stem.lower()) or not path.resolve().is_relative_to(tests_dir):
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            with path.open(encoding="utf-8") as source:
+                text = source.read(snippet_chars)
         except (UnicodeDecodeError, OSError):
             continue
         relative_name = str(path.relative_to(tests_dir))
-        samples.append(f"{relative_name}:\n{text[:snippet_chars]}")
+        samples.append(f"{relative_name}:\n{text}")
         if len(samples) >= max_samples:
             break
     return samples
@@ -362,15 +372,15 @@ def format_repo_context_for_prompt(context: dict[str, Any]) -> str:
     callers = call_graph.get("callers", [])
     called_elsewhere = call_graph.get("called_elsewhere", [])
     if callers:
-        parts.append("Other files referencing functions/classes defined here: " + ", ".join(callers))
+        parts.append("Other files referencing functions/classes defined here: " + json.dumps(callers[:40]))
     if called_elsewhere:
-        parts.append("This file calls names defined elsewhere in the repo: " + ", ".join(called_elsewhere))
+        parts.append("This file calls names defined elsewhere in the repo: " + json.dumps(called_elsewhere[:40]))
     prior_fixes = context.get("prior_fixes", [])
     if prior_fixes:
         parts.append("Prior bug-fix commits touching this file:")
-        parts.extend(f"  - {fix['sha']}: {fix['message']}" for fix in prior_fixes)
+        parts.extend(f"  - {fix['sha']}: {json.dumps(fix['message'][:512])}" for fix in prior_fixes[:10])
     test_conventions = context.get("test_conventions", [])
     if test_conventions:
         parts.append("Existing test conventions elsewhere in this repo:")
-        parts.extend(f"--- {sample}" for sample in test_conventions)
+        parts.extend(json.dumps(sample[:2048]) for sample in test_conventions[:10])
     return "\n".join(parts) if parts else "No repository context available."

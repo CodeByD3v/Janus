@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from core.gate import run_candidate_test
@@ -11,6 +10,15 @@ from core.orchestrator.models import ReviewerVerdict
 from core.orchestrator.verdict import _parse_verdict
 
 logger = get_logger(__name__)
+
+
+def _test_snapshot(sandbox: Path) -> set[str]:
+    tests_dir = sandbox / "tests"
+    return {
+        path.relative_to(tests_dir).as_posix()
+        for path in tests_dir.rglob("*")
+        if path.is_file()
+    }
 
 
 def _check_reviewer_wrote_test(
@@ -30,17 +38,8 @@ def _check_reviewer_wrote_test(
 
     # Check for new test files using recursive paths. Nested test suites and
     # duplicate basenames must not be confused with pre-existing top-level files.
-    tests_dir = sandbox / "tests"
-    if tests_dir.exists():
-        current_tests = {
-            f.relative_to(tests_dir).as_posix()
-            for f in tests_dir.rglob("*")
-            if f.is_file()
-        }
-        new_tests = current_tests - pre_existing_tests
-
-        if new_tests:
-            return False  # Reviewer wrote a test — good
+    if _test_snapshot(sandbox) - pre_existing_tests:
+        return False
 
     # Reviewer gave a critique but no test
     logger.warning(
@@ -72,29 +71,14 @@ def _validate_reviewer_counterexample(
         metrics.reviewer_evidence_rejected.inc()
         return False, "tests_directory_missing"
 
-    new_files = sorted(
-        path
-        for path in tests_dir.rglob("*")
-        if path.is_file()
-        and path.relative_to(tests_dir).as_posix() not in pre_existing_tests
-    )
+    new_files = sorted(_test_snapshot(sandbox) - pre_existing_tests)
     if not new_files:
         metrics.reviewer_evidence_rejected.inc()
         return False, "counterexample_not_written"
 
-    for path in new_files:
-        filename = path.relative_to(tests_dir).as_posix()
-        result = run_candidate_test(str(sandbox), filename)
-        detail = str(result.get("detail", ""))
-        detail_lower = detail.lower()
-        executed_failure = (
-            not bool(result.get("passed"))
-            and re.search(r"\b\d+\s+failed\b", detail_lower) is not None
-            and "no tests ran" not in detail_lower
-            and "file not found" not in detail_lower
-            and "error collecting" not in detail_lower
-        )
-        if executed_failure:
+    for filename in new_files:
+        result = run_candidate_test(str(sandbox), filename, include_failure_ids=True)
+        if result.get("failure_ids"):
             metrics.reviewer_counterexamples_confirmed.inc()
             return True, filename
 

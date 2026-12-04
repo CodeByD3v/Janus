@@ -11,6 +11,8 @@ data:
   # the service image. Kustomize image transforms do not rewrite ConfigMap data.
   SANDBOX_IMAGE: ghcr.io/codebyd3v/janus/sandbox:replace-with-git-sha
   CHROMA_PERSIST_DIR: /app/chroma_store
+  CHROMA_SERVER_URL: ""
+  API_KEY_MIN_LENGTH: "32"
   GITHUB_REPO_CACHE_DIR: /app/repos/.github-cache
   LOG_LEVEL: INFO
   WORKER_MAX_CONCURRENT: "4"

@@ -145,6 +145,9 @@ class Settings:
     BYOK_ENCRYPTION_KEY: str = field(
         default_factory=lambda: _optional("BYOK_ENCRYPTION_KEY", "")
     )
+    BYOK_PREVIOUS_ENCRYPTION_KEYS: str = field(
+        default_factory=lambda: _optional("BYOK_PREVIOUS_ENCRYPTION_KEYS", "")
+    )
 
     # --- Debate ---
     MAX_ROUNDS: int = field(default_factory=lambda: _optional_int("ADV_REVIEW_MAX_ROUNDS", 5))
@@ -165,6 +168,7 @@ class Settings:
     CHROMA_PERSIST_DIR: str = field(
         default_factory=lambda: _optional("CHROMA_PERSIST_DIR", "./chroma_store")
     )
+    CHROMA_SERVER_URL: str = field(default_factory=lambda: _optional("CHROMA_SERVER_URL", ""))
     CHROMA_COLLECTION: str = field(
         default_factory=lambda: _optional("CHROMA_COLLECTION", "real_catch_examples")
     )
@@ -253,6 +257,8 @@ class Settings:
     ADMIN_API_KEYS: str = field(
         default_factory=lambda: _optional("ADMIN_API_KEYS", "")
     )
+    API_KEY_MIN_LENGTH: int = field(default_factory=lambda: _optional_int("API_KEY_MIN_LENGTH", 1))
+    METRICS_BEARER_TOKEN: str = field(default_factory=lambda: _optional("METRICS_BEARER_TOKEN", ""))
     # Comma-separated allowed CORS origins, or "*" for any origin. Empty
     # disables CORS entirely (no cross-origin browser access). "*" is safe
     # here specifically because auth is header-based (X-API-Key), not
@@ -487,6 +493,8 @@ class Settings:
 
     def __post_init__(self) -> None:
         """Reject unsafe debate-control values instead of silently degrading."""
+        if not 1 <= self.API_KEY_MIN_LENGTH <= 1024:
+            raise ValueError("API_KEY_MIN_LENGTH must be between 1 and 1024")
         if self.MAX_ROUNDS < 1:
             raise ValueError("ADV_REVIEW_MAX_ROUNDS must be at least 1")
         if self.CIRCUIT_BREAKER_FAILURE_THRESHOLD < 1:

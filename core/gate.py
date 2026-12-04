@@ -53,6 +53,8 @@ into sandbox_copy() itself, not any call an agent makes directly):
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 import shutil
 import subprocess
@@ -164,8 +166,11 @@ def _run_containerized(
     - Is automatically removed after execution
     """
     effective_timeout = timeout or settings.SANDBOX_TIMEOUT
-    source = str(repo_dir.resolve()).replace('"', '""')
-    mount = f'type=bind,"source={source}",target=/workspace'
+    mount_fields = io.StringIO(newline="")
+    csv.writer(mount_fields, lineterminator="\r\n").writerow([
+        "type=bind", f"source={repo_dir.resolve()}", "target=/workspace",
+    ])
+    mount = mount_fields.getvalue().removesuffix("\r\n")
     docker_cmd = ["docker", "run", "--rm", "--network", "none", "--memory", settings.SANDBOX_MEMORY_LIMIT, "--cpus", settings.SANDBOX_CPU_LIMIT, "--pids-limit", str(settings.SANDBOX_PID_LIMIT), "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--mount", mount, "-w", "/workspace", settings.SANDBOX_IMAGE, *cmd]
 
     try:
@@ -194,7 +199,7 @@ def _run(cmd: list[str], cwd: Path, timeout: int = 60) -> tuple[int, str]:
     return _run_direct(cmd, cwd, timeout)
 
 
-_PYTEST_FAILURE_RE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)")
+_PYTEST_FAILURE_RE = re.compile(r"^FAILED\s+(.+?)(?:\s+-\s+.*)?$")
 
 
 def _pytest_failure_ids(detail: str) -> list[str]:
@@ -202,7 +207,7 @@ def _pytest_failure_ids(detail: str) -> list[str]:
     ids = {
         match.group(1)
         for line in detail.splitlines()
-        if (match := _PYTEST_FAILURE_RE.match(line.strip()))
+        if (match := _PYTEST_FAILURE_RE.match(line.strip())) and "::" in match.group(1)
     }
     return sorted(ids)
 
@@ -219,6 +224,13 @@ def compare_test_results(
     """
     baseline_ids = baseline.get("failure_ids", [])
     candidate_ids = candidate.get("failure_ids", [])
+    if any(
+        type(result.get("passed")) is not bool
+        or not isinstance(ids, list)
+        or any(not isinstance(node_id, str) or not node_id for node_id in ids)
+        for result, ids in ((baseline, baseline_ids), (candidate, candidate_ids))
+    ):
+        return {**candidate, "passed": False, "detail": "Invalid test result schema."}
 
     if baseline.get("passed"):
         return {
@@ -238,6 +250,14 @@ def compare_test_results(
                 f"BASELINE:\n{baseline.get('detail', 'unknown failure')}\n"
                 f"CANDIDATE:\n{candidate.get('detail', 'unknown failure')}"
             ),
+        }
+
+    if not candidate["passed"] and not candidate_ids:
+        return {
+            **candidate,
+            "baseline_passed": False,
+            "baseline_failure_ids": baseline_ids,
+            "new_failure_ids": [],
         }
 
     new_failure_ids = sorted(set(candidate_ids) - set(baseline_ids))
@@ -280,8 +300,26 @@ def sandbox_copy(repo_dir: str) -> Path:
     an invalid repo_dir, matching validate_repo_ref's own contract.
     """
     validate_repo_ref(repo_dir)
+    source_root = Path(repo_dir).resolve()
     tmp = Path(tempfile.mkdtemp(prefix="adv_review_sandbox_", dir=_sandbox_root()))
-    shutil.copytree(repo_dir, tmp, dirs_exist_ok=True)
+
+    def external_links(directory: str, names: list[str]) -> list[str]:
+        ignored = []
+        for name in names:
+            entry = Path(directory) / name
+            if entry.is_symlink():
+                try:
+                    if entry.readlink().is_absolute() or not entry.resolve().is_relative_to(source_root):
+                        ignored.append(name)
+                except (OSError, RuntimeError):
+                    ignored.append(name)
+        return ignored
+
+    try:
+        shutil.copytree(source_root, tmp, dirs_exist_ok=True, symlinks=True, ignore=external_links)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     logger.info("sandbox_created", source=repo_dir, sandbox=str(tmp))
     return tmp
 
@@ -443,7 +481,7 @@ def run_tests(repo_dir: str) -> dict:
         "check": "tests",
         "passed": code == 0,
         "detail": out or "clean",
-        "failure_ids": _pytest_failure_ids(out),
+        "failure_ids": _pytest_failure_ids(out) if code == 1 else [],
     }
 
 
@@ -539,7 +577,12 @@ def run_full_gate(
     from core.repo_config import load_repo_config
     from core.validation import run_checks
 
-    config = load_repo_config(repo_dir)
+    try:
+        config = load_repo_config(str(baseline_path or sandbox_path))
+    except ValueError as exc:
+        return {"passed": False, "checks": [{
+            "check": "validation_config", "passed": False, "detail": str(exc),
+        }]}
     if config.checks:
         # janus.yaml defines custom checks — use those instead of defaults
         result = run_checks(
@@ -633,7 +676,7 @@ def write_candidate_test(repo_dir: str, filename: str, content: str) -> dict:
     return {"written": str(target)}
 
 
-def run_candidate_test(repo_dir: str, filename: str) -> dict:
+def run_candidate_test(repo_dir: str, filename: str, *, include_failure_ids: bool = False) -> dict:
     """Run ONE specific Reviewer-written counterexample test directly by
     exact file path, instead of relying on run_tests()'s repo-wide
     `pytest -q` sweep to happen to discover it.
@@ -687,11 +730,18 @@ def run_candidate_test(repo_dir: str, filename: str) -> dict:
         ["pytest", str(relative_path), "-o", "pythonpath=.", "-q"],
         cwd=Path(repo_dir),
     )
-    return {
+    result = {
         "check": "candidate_test",
         "passed": code == 0,
         "detail": out or "clean",
     }
+    if include_failure_ids:
+        prefix = relative_path.as_posix() + "::"
+        result["failure_ids"] = [
+            node_id for node_id in _pytest_failure_ids(out)
+            if node_id.replace("\\", "/").startswith(prefix)
+        ] if code == 1 else []
+    return result
 
 
 if __name__ == "__main__":

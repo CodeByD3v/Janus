@@ -125,15 +125,16 @@ def test_execute_auto_merge_success(mock_settings, mock_client_cls):
     mock_client.put.return_value = mock_resp
     mock_client_cls.return_value = mock_client
 
-    assert execute_auto_merge("owner/repo", 42, commit_sha="abc123") is True
+    assert execute_auto_merge("owner/repo", 42, commit_sha="a" * 40) is True
     mock_client.put.assert_called_once()
+    assert mock_client.put.call_args.kwargs["json"]["sha"] == "a" * 40
 
 
 @patch("core.auto_merge.settings")
 def test_execute_auto_merge_no_token(mock_settings):
     """No GITHUB_TOKEN → returns False without making API call."""
     mock_settings.GITHUB_TOKEN = ""
-    assert execute_auto_merge("owner/repo", 42) is False
+    assert execute_auto_merge("owner/repo", 42, commit_sha="a" * 40) is False
 
 
 @patch("core.auto_merge.httpx.Client")
@@ -152,7 +153,8 @@ def test_execute_auto_merge_405_not_allowed(mock_settings, mock_client_cls):
     mock_client.put.return_value = mock_resp
     mock_client_cls.return_value = mock_client
 
-    assert execute_auto_merge("owner/repo", 42) is False
+    assert execute_auto_merge("owner/repo", 42, commit_sha="a" * 40) is False
+    mock_client.put.assert_called_once()
 
 
 @patch("core.auto_merge.httpx.Client")
@@ -171,7 +173,14 @@ def test_execute_auto_merge_409_sha_mismatch(mock_settings, mock_client_cls):
     mock_client.put.return_value = mock_resp
     mock_client_cls.return_value = mock_client
 
-    assert execute_auto_merge("owner/repo", 42, commit_sha="stale") is False
+    assert execute_auto_merge("owner/repo", 42, commit_sha="a" * 40) is False
+    mock_client.put.assert_called_once()
+
+
+@patch("core.auto_merge.github_headers")
+def test_execute_auto_merge_requires_reviewed_sha(mock_headers):
+    assert execute_auto_merge("owner/repo", 42) is False
+    mock_headers.assert_not_called()
 
 
 

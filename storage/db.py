@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Generator
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import cast
 
-from sqlalchemy import Table, create_engine, exists, inspect, or_, text
+from sqlalchemy import Table, create_engine, event, exists, inspect, or_, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -29,7 +31,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from core.config import settings
 from core.observability import get_logger
-from storage.models import Base, DebateSession, Round
+from storage.models import Base, DebateSession, GithubInstallation, Round
 
 logger = get_logger(__name__)
 
@@ -80,6 +82,13 @@ if settings.DATABASE_URL.startswith("sqlite"):
 # Engine and session factory — created once at module level.
 _engine = create_engine(settings.DATABASE_URL, **_engine_kwargs)
 _SessionFactory = sessionmaker(bind=_engine, expire_on_commit=False)
+session_write_deadline: ContextVar[float | None] = ContextVar("session_write_deadline", default=None)
+
+
+if _engine.dialect.name == "sqlite":
+    @event.listens_for(_engine, "connect")
+    def _enable_sqlite_foreign_keys(connection, _record) -> None:
+        connection.execute("PRAGMA foreign_keys=ON")
 
 
 @contextlib.contextmanager
@@ -87,7 +96,20 @@ def get_session() -> Generator[Session, None, None]:
     """Yield a transactional DB session. Commits on success, rolls back on error."""
     session = _SessionFactory()
     try:
+        deadline = session_write_deadline.get()
+        if deadline is not None:
+            remaining_ms = int((deadline - monotonic()) * 1000)
+            if remaining_ms <= 0:
+                raise TimeoutError("Database write deadline expired")
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(text("SELECT set_config('statement_timeout', :timeout, true)"), {
+                    "timeout": f"{remaining_ms}ms",
+                })
         yield session
+        if deadline is not None:
+            session.flush()
+            if monotonic() >= deadline:
+                raise TimeoutError("Database write deadline expired before commit")
         session.commit()
     except Exception:
         session.rollback()
@@ -106,6 +128,7 @@ def run_migrations() -> None:
     """
     logger.info("running_migrations", database_url=_sanitize_url(settings.DATABASE_URL))
     additive_columns = {
+        "github_webhook_deliveries": {"auto_merge_allowed": "BOOLEAN NOT NULL DEFAULT FALSE"},
         "debate_sessions": {
             "reviewer_verdict": "VARCHAR(32)",
             "needs_human_review": "BOOLEAN DEFAULT FALSE",
@@ -150,6 +173,13 @@ def _sanitize_url(url: str) -> str:
     parsed = make_url(url)
     # Query parameters may carry credentials or TLS material.
     return parsed.set(query={}).render_as_string(hide_password=True)
+
+
+def github_installation_tenant(installation_id: int) -> str | None:
+    """Resolve tenant ownership from a registered GitHub App installation."""
+    with get_session() as db:
+        installation = db.query(GithubInstallation).filter_by(installation_id=installation_id).first()
+        return installation.tenant_id if installation else None
 
 
 def claim_queued_session(worker_id: str) -> str | None:
@@ -259,7 +289,7 @@ def sweep_zombie_session_ids(
         statement = (
             debates.update()
             .where(*conditions)
-            .values(status="error", error_message=message, updated_at=now)
+            .values(status="error", error_message=message, updated_at=now, model_api_key_encrypted=None)
             .returning(debates.c.id)
         )
         return [str(session_id) for session_id in db.scalars(statement)]
