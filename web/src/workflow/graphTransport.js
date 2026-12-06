@@ -1,5 +1,7 @@
 import { hasOutcome } from './graphModel';
 
+class GraphReset extends Error {}
+
 export async function readGraphEvents(response, receive) {
   if (!response.body) throw new Error('The event stream returned no body.');
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -20,6 +22,7 @@ export async function readGraphEvents(response, receive) {
           .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
         if (data) {
           const payload = JSON.parse(data);
+          if (event === 'reset') throw new GraphReset('Refresh the workflow snapshot.');
           if (event === 'error') throw new Error('The server ended the graph stream.');
           const seq = Number(payload.seq ?? id);
           if (typeof payload.node_id === 'string' && Number.isSafeInteger(seq) && seq > 0) {
@@ -86,8 +89,8 @@ export function displayNode(event, isAdmin) {
       .replace(/\b(?:api_key|apikey|secret|password|token) *=[ \t]*['"][^'"\r\n]+['"]/gi, '[redacted]')
       .replace(/(?<![\w/])[A-Za-z]:[\\/]+[^\s"']*|\/(?:[^\s"']*\/)*adv_review_sandbox[^\s"']*/g, '[sandbox path redacted]');
   }
-  const { seq, node_id, label, kind, round, status, parents, started_at, finished_at, duration_ms, server_time, summary, detail } = event;
-  return { seq, node_id, label: clean(label), kind, round, status, parents, started_at, finished_at, duration_ms, server_time, summary: clean(summary), detail: clean(detail) };
+  const { seq, node_id, label, kind, round, status, parents, started_at, finished_at, duration_ms, occurred_at, server_time, summary, detail } = event;
+  return { seq, node_id, label: clean(label), kind, round, status, parents, started_at, finished_at, duration_ms, occurred_at, server_time, summary: clean(summary), detail: clean(detail) };
 }
 
 export function pause(milliseconds, signal) {
@@ -143,9 +146,10 @@ export async function watchGraph({ url, apiKey, signal, onSnapshot, onNode, onPh
       });
       if (signal.aborted) return;
       if (ended) return onPhase('complete');
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
       if (ended) return onPhase('complete');
+      if (error instanceof GraphReset) needsSnapshot = true;
     }
     onPhase('reconnecting');
     attempts += 1;

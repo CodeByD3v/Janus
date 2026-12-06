@@ -47,11 +47,13 @@ from api.schemas import (
     RoundResponse,
     WorkerHeartbeatSummary,
 )
+from api.workflow import router as workflow_router
 from core.config import settings
 from core.observability import get_logger, metrics
 from core.sanitizer import clean_llm_text, redact_paths, sanitize_dict, sanitize_text
 from storage.db import get_session, github_installation_tenant, run_migrations
 from storage.models import DebateSession, Round, WorkerHeartbeat
+from storage.workflow import record_queued_entry
 
 logger = get_logger(__name__)
 
@@ -97,12 +99,13 @@ if _cors_origins:
         allow_origins=_cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST"],
-        allow_headers=["X-API-Key", "Content-Type"],
+        allow_headers=["X-API-Key", "Content-Type", "Last-Event-ID"],
     )
 
 from api.github_app import github_router  # noqa: E402
 
 app.include_router(github_router)
+app.include_router(workflow_router)
 
 
 _ADMIN_DASHBOARD_HTML = """<!doctype html>
@@ -696,6 +699,7 @@ def create_debate(
             model_api_key_encrypted=encrypted_model_api_key,
         )
         db.add(session)
+        record_queued_entry(db, session, "API")
 
     logger.info(
         "debate_enqueued",

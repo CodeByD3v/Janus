@@ -20,6 +20,7 @@ services:
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       API_KEYS: "${API_KEYS}"
+      DEBATE_EVENTS_ENABLED: "${DEBATE_EVENTS_ENABLED:-true}"
       API_KEY_MIN_LENGTH: "${API_KEY_MIN_LENGTH:-1}"
       METRICS_BEARER_TOKEN: "${METRICS_BEARER_TOKEN:-}"
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
@@ -71,6 +72,7 @@ services:
       SANDBOX_IMAGE: "adv-review-sandbox:latest"
       CHROMA_PERSIST_DIR: "/app/chroma_store"
       CHROMA_SERVER_URL: "${CHROMA_SERVER_URL:-}"
+      DEBATE_EVENTS_ENABLED: "${DEBATE_EVENTS_ENABLED:-true}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
     volumes:
       - chroma_store:/app/chroma_store

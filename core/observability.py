@@ -195,6 +195,9 @@ class MetricsRegistry:
             "acr_debates_rejected_total", "Total debates where patch was rejected"
         )
     )
+    debate_events_dropped: Counter = field(
+        default_factory=lambda: Counter("acr_debate_events_dropped_total", "Workflow events dropped before persistence")
+    )
 
     # Rounds
     rounds_total: Counter = field(

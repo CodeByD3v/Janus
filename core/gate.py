@@ -60,7 +60,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from time import monotonic
+from typing import Any
 
 from core.config import settings
 from core.observability import get_logger
@@ -516,10 +519,37 @@ def run_security_scan(repo_dir: str, target_file: str | None = None) -> dict:
     return {"check": "security_scan", "passed": code == 0, "detail": out or "clean"}
 
 
+GateCheckObserver = Callable[[int, str, dict[str, Any] | None], None]
+
+
+def _timed_check(
+    index: int, name: str, execute: Callable[[], dict[str, Any]], on_check: GateCheckObserver | None
+) -> dict[str, Any]:
+    def notify(result: dict[str, Any] | None) -> None:
+        if on_check is not None:
+            try:
+                on_check(index, name, result)
+            except Exception as exc:
+                logger.warning("gate_check_observer_failed", error_type=type(exc).__name__)
+
+    started = monotonic()
+    notify(None)
+    try:
+        result = execute()
+    except Exception:
+        notify({"passed": False, "detail": "Validation check raised an error"})
+        raise
+    result["duration_ms"] = round((monotonic() - started) * 1000)
+    notify(result)
+    return result
+
+
 def run_full_gate(
     repo_dir: str,
     target_file: str | None = None,
     baseline_repo_dir: str | None = None,
+    *,
+    on_check: GateCheckObserver | None = None,
 ) -> dict:
     """Run all validation checks. The patch only merges if every check passes.
 
@@ -590,6 +620,7 @@ def run_full_gate(
             config,
             target_file,
             baseline_repo_dir=str(baseline_path) if baseline_path else None,
+            on_check=on_check,
         )
         logger.info(
             "gate_result",
@@ -602,17 +633,17 @@ def run_full_gate(
         return result
 
     # Default: hardcoded Python checks (backward compatible)
+    def tests() -> dict[str, Any]:
+        if baseline_path is None:
+            return run_tests(repo_dir)
+        return compare_test_results(run_tests(str(baseline_path)), run_tests(repo_dir))
+
     checks = [
-        run_linter(repo_dir, target_file),
-        run_type_check(repo_dir, target_file),
+        _timed_check(0, "linter", lambda: run_linter(repo_dir, target_file), on_check),
+        _timed_check(1, "type_check", lambda: run_type_check(repo_dir, target_file), on_check),
+        _timed_check(2, "tests", tests, on_check),
+        _timed_check(3, "security_scan", lambda: run_security_scan(repo_dir, target_file), on_check),
     ]
-    if baseline_repo_dir is not None:
-        baseline_tests = run_tests(str(baseline_path))
-        candidate_tests = run_tests(repo_dir)
-        checks.append(compare_test_results(baseline_tests, candidate_tests))
-    else:
-        checks.append(run_tests(repo_dir))
-    checks.append(run_security_scan(repo_dir, target_file))
     passed = all(c["passed"] for c in checks)
     logger.info(
         "gate_result",
@@ -741,6 +772,7 @@ def run_candidate_test(repo_dir: str, filename: str, *, include_failure_ids: boo
             node_id for node_id in _pytest_failure_ids(out)
             if node_id.replace("\\", "/").startswith(prefix)
         ] if code == 1 else []
+        result["executed"] = bool(result["failure_ids"]) or (code == 0 and bool(re.search(r"\b[1-9]\d* passed\b", out)))
     return result
 
 

@@ -295,12 +295,23 @@ a two-round sample with search, an inspector, and replay.
 
 ![Janus workflow graph sample](assets/workflow-graph.png)
 
-The graph client reads role-scoped snapshots and resumes the node event
-stream from its last sequence when graph endpoints are available. The
-current backend serves round summaries, so the dashboard labels those
-graphs **Reconstructed from summary** and uses recorded rounds as they
-arrive. Step-by-step live data requires the graph event endpoints and worker
-instrumentation.
+Running debates record stage transitions for context retrieval, the Reviewer,
+executable evidence, the Patcher, validation checks, and GitHub publication and
+merge results. The dashboard opens a snapshot and resumes the event stream from
+its last sequence. Completed runs replay recorded transitions and timings.
+Older debates display **Reconstructed from summary** using their saved rounds.
+
+- `GET /debates/{id}/graph` returns the latest version of each node and `last_seq`.
+- `GET /debates/{id}/events?after_seq=N` replays newer events and follows live updates.
+  Clients can resume using `Last-Event-ID`.
+- `GET /debates/{id}/nodes/{node_id}` retrieves the larger recorded payload when the preview is shortened.
+
+These routes also exist under `/admin/debates/{id}` for authorized operators.
+The normal deployment migration creates the additive `debate_events` table on
+SQLite and PostgreSQL. `DEBATE_EVENTS_ENABLED` defaults to true. Set it to false
+on the API and workers to fall back to round summaries for new runs. Recorded
+events remain readable. Workflow event writes are best effort and tracked by
+`acr_debate_events_dropped_total`.
 
 Run the dashboard checks with `npm test` and `npm run build` from `web/`.
 

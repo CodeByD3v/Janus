@@ -179,4 +179,4 @@ async def _ask(
 
     raise RuntimeError(
         f"LLM call failed after {max_retries} attempts. Last error: {last_exception}"
-    )
+    ) from last_exception

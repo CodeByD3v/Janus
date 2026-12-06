@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from core.gate import run_candidate_test
 from core.observability import get_logger, metrics
@@ -55,6 +56,8 @@ def _validate_reviewer_counterexample(
     sandbox: Path,
     pre_existing_tests: set[str],
     reviewer_text: str,
+    *,
+    evidence: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     """Require an ISSUE_FOUND critique to produce an executed failing test.
 
@@ -78,6 +81,12 @@ def _validate_reviewer_counterexample(
 
     for filename in new_files:
         result = run_candidate_test(str(sandbox), filename, include_failure_ids=True)
+        if evidence is not None:
+            evidence["written"] = True
+            evidence["validation_attempted"] = True
+            if result.get("executed") or "test_file" not in evidence:
+                evidence["test_file"] = filename
+                evidence["executed"] = bool(result.get("executed"))
         if result.get("failure_ids"):
             metrics.reviewer_counterexamples_confirmed.inc()
             return True, filename

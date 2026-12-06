@@ -36,7 +36,7 @@ const BRANCH_COLORS = { pass: '#248258', issue_found: '#b45159', inconclusive: '
 const DEFAULT_STALL = 270000;
 
 function timestamp(event) {
-  return Date.parse(event.server_time || event.finished_at || event.started_at) || 0;
+  return Date.parse(event.occurred_at || event.server_time || event.finished_at || event.started_at) || 0;
 }
 
 function useWorkflowFeed({ url, apiKey, isAdmin, demo, enabled }) {
@@ -184,7 +184,7 @@ function ReplayControls({ replay, recordedCount, onFollow }) {
   );
 }
 
-function Canvas({ nodes, feed, debate, demo, replay, recordedCount }) {
+function Canvas({ nodes, feed, debate, demo, replay, recordedCount, url, apiKey, isAdmin }) {
   const flow = useReactFlow();
   const [initialized, setInitialized] = useState(false);
   const [measurements, setMeasurements] = useState({});
@@ -203,7 +203,7 @@ function Canvas({ nodes, feed, debate, demo, replay, recordedCount }) {
   const relevant = Object.values(nodes);
   const active = latestNode(nodes);
   const replaying = replay.cursor != null;
-  const finished = terminalDebate(debate.status) || hasOutcome(nodes);
+  const finished = hasOutcome(nodes) || (feed.phase === 'legacy' && terminalDebate(debate.status));
   const live = !replaying && feed.phase === 'live' && !finished;
   const replayEvent = replaying ? replay.events[replay.cursor - 1] : null;
   const replayElapsed = Math.max(0, time - lastNode.current?.tickAt || 0);
@@ -454,7 +454,8 @@ function Canvas({ nodes, feed, debate, demo, replay, recordedCount }) {
           <div className="wf-queued"><span /> Waiting for a worker</div>
         )}
         {copyError && <p className="wf-copy-error" role="alert">Clipboard unavailable.</p>}
-        {selection && <WorkflowInspector key={selection.node_id} event={selection} status={statusFor(selection)} debate={debate} raw={raw} onClose={closeInspector} />}
+        {selection && <WorkflowInspector key={selection.node_id} event={selection} status={statusFor(selection)} debate={debate} raw={raw} onClose={closeInspector}
+          url={feed.phase === 'legacy' ? '' : url} apiKey={apiKey} isAdmin={isAdmin} />}
       </div>
       {(replaying || (finished && relevant.length > 0 && (demo || mode === 'complete' || mode === 'legacy'))) && (
         <ReplayControls replay={replay} recordedCount={recordedCount} onFollow={() => setFollow(true)} />
@@ -466,7 +467,7 @@ function Canvas({ nodes, feed, debate, demo, replay, recordedCount }) {
 export default function WorkflowGraph({ debate = SAMPLE, url = '', apiKey = '', isAdmin = false, demo = false, onBack }) {
   const feed = useWorkflowFeed({ url, apiKey, isAdmin, demo, enabled: Boolean(url && debate) });
   const reconstructed = useMemo(() => reconstructDebate(debate), [debate]);
-  const nodes = feed.phase === 'legacy' && !feed.reconstructed ? reconstructed : feed.nodes;
+  const nodes = feed.phase === 'legacy' ? reconstructed : feed.nodes;
   const fallbackHistory = useMemo(() => Object.values(nodes).sort((a, b) => a.seq - b.seq), [nodes]);
   const replay = useReplay({ demo, enabled: feed.phase === 'complete', fallbackHistory, url, apiKey, isAdmin });
   const displayed = replay.cursor == null ? nodes : collectGraph(replay.events.slice(0, replay.cursor));
@@ -483,7 +484,7 @@ export default function WorkflowGraph({ debate = SAMPLE, url = '', apiKey = '', 
         </div>
       )}
       <ReactFlowProvider>
-        <Canvas nodes={displayed} feed={feed} debate={debate} demo={demo} replay={replay}
+        <Canvas nodes={displayed} feed={feed} debate={debate} demo={demo} replay={replay} url={url} apiKey={apiKey} isAdmin={isAdmin}
           recordedCount={demo ? exampleEvents.length : fallbackHistory.length} />
       </ReactFlowProvider>
     </>

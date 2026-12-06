@@ -31,6 +31,7 @@ from core.path_safety import looks_like_path_traversal
 from core.repo_config import RepoConfig
 from storage.db import get_session, github_installation_tenant
 from storage.models import DebateSession, GithubInstallation, GithubWebhookDelivery
+from storage.workflow import record_queued_entry
 
 logger = get_logger(__name__)
 
@@ -164,7 +165,7 @@ def _post_commit_status(
     target_url: str | None = None,
     installation_id: int | None = None,
     tenant_id: str | None = None,
-) -> None:
+) -> bool:
     """Post a commit status via GitHub's Statuses API.
 
     Uses ``POST /repos/{owner}/{repo}/statuses/{sha}`` to set a status on
@@ -176,7 +177,7 @@ def _post_commit_status(
     """
     headers = _github_headers(installation_id, tenant_id)
     if headers is None or not commit_sha:
-        return
+        return False
     url = (
         f"{settings.GITHUB_API_URL.rstrip('/')}/repos/{pr_repo}"
         f"/statuses/{commit_sha}"
@@ -198,6 +199,7 @@ def _post_commit_status(
                 sha=commit_sha,
                 status_code=response.status_code,
             )
+            return False
         else:
             logger.info(
                 "github_commit_status_posted",
@@ -206,8 +208,10 @@ def _post_commit_status(
                 state=state,
                 context=context,
             )
+            return True
     except Exception as exc:
         logger.warning("github_commit_status_exception", error=str(exc))
+        return False
 
 
 def post_commit_status(
@@ -219,9 +223,9 @@ def post_commit_status(
     target_url: str | None = None,
     installation_id: int | None = None,
     tenant_id: str | None = None,
-) -> None:
+) -> bool:
     """Post a commit status via GitHub's Statuses API."""
-    _post_commit_status(
+    return _post_commit_status(
         pr_repo=pr_repo,
         commit_sha=commit_sha,
         state=state,
@@ -502,22 +506,22 @@ def _handle_event(
         delivery.debate_id = debate_id
         db.add(delivery)
         db.flush()
-        db.add(
-            DebateSession(
-                id=debate_id,
-                repo_ref=pr_repo,
-                target_file=target_file,
-                ticket=ticket_body[:4096],
-                status="queued",
-                pr_repo=pr_repo,
-                pr_number=pr_number,
-                commit_sha=commit_sha,
-                pr_branch=pr_branch,
-                pr_author=pr_author,
-                github_installation_id=installation_id,
-                tenant_id=tenant_id,
-            )
+        session = DebateSession(
+            id=debate_id,
+            repo_ref=pr_repo,
+            target_file=target_file,
+            ticket=ticket_body[:4096],
+            status="queued",
+            pr_repo=pr_repo,
+            pr_number=pr_number,
+            commit_sha=commit_sha,
+            pr_branch=pr_branch,
+            pr_author=pr_author,
+            github_installation_id=installation_id,
+            tenant_id=tenant_id,
         )
+        db.add(session)
+        record_queued_entry(db, session, f"GitHub PR #{pr_number}")
 
     logger.info(
         "github_webhook_debate_enqueued",

@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import shlex
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from core.gate import (
+    GateCheckObserver,
     _pytest_failure_ids,
     _run,
+    _timed_check,
     _validate_sandbox_path,
     compare_test_results,
 )  # Reuse gate execution and boundary checks
@@ -49,6 +52,8 @@ def run_checks(
     config: RepoConfig | None = None,
     target_file: str | None = None,
     baseline_repo_dir: str | None = None,
+    *,
+    on_check: GateCheckObserver | None = None,
 ) -> dict[str, Any]:
     """Run all validation checks. Returns the same contract as run_full_gate."""
     if config is None:
@@ -73,8 +78,7 @@ def run_checks(
             "check": "validation_config", "passed": False, "detail": "No validation checks configured.",
         }]}
 
-    results = []
-    for check_config in config.checks:
+    def check_with_baseline(check_config: CheckConfig) -> dict[str, Any]:
         candidate = run_check(check_config, Path(repo_dir))
         candidate_dict: dict[str, Any] = {
             "check": candidate.check,
@@ -96,7 +100,11 @@ def run_checks(
             }
             candidate_dict = compare_test_results(baseline_dict, candidate_dict)
 
-        results.append(candidate_dict)
+        return candidate_dict
 
+    results = [
+        _timed_check(index, check.name, partial(check_with_baseline, check), on_check)
+        for index, check in enumerate(config.checks)
+    ]
     all_passed = all(r["passed"] for r in results)
     return {"passed": all_passed, "checks": results}

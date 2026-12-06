@@ -151,6 +151,9 @@ class Settings:
 
     # --- Debate ---
     MAX_ROUNDS: int = field(default_factory=lambda: _optional_int("ADV_REVIEW_MAX_ROUNDS", 5))
+    DEBATE_EVENTS_ENABLED: bool = field(
+        default_factory=lambda: _optional("DEBATE_EVENTS_ENABLED", "true").lower() in ("true", "1", "yes")
+    )
     CIRCUIT_BREAKER_FAILURE_THRESHOLD: int = field(
         default_factory=lambda: _optional_int("ADV_REVIEW_CIRCUIT_FAILURE_THRESHOLD", 5)
     )

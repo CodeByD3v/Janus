@@ -400,7 +400,7 @@ def notify_debate_outcome(
     tenant_id: str | None = None,
     commit_sha: str | None = None,
     needs_human_review: bool = False,
-) -> None:
+) -> dict[str, Any]:
 
     """Fire optional notification side effects for a completed debate.
 
@@ -412,12 +412,13 @@ def notify_debate_outcome(
     - Posts a webhook if webhook_url was passed or DEFAULT_WEBHOOK_URL
       is configured.
 
-    With no PR reference, commit reference, or webhook, this is a no-op.
+    Returns delivery outcomes for the requested channels.
     """
     if not (pr_repo and (pr_number or commit_sha)) and not (webhook_url or settings.DEFAULT_WEBHOOK_URL):
-        return
+        return {}
 
     summary = format_debate_summary(debate_id, merged, rounds, final_gate)
+    report: dict[str, Any] = {}
 
     if pr_repo and pr_number:
         # Determine the review verdict for the Reviews API.
@@ -437,8 +438,9 @@ def notify_debate_outcome(
             installation_id=installation_id,
             tenant_id=tenant_id,
         )
+        report.update(review_state=review_event, review_posted=review_posted)
         if not review_posted:
-            post_github_pr_comment(
+            report["comment_posted"] = post_github_pr_comment(
                 pr_repo,
                 pr_number,
                 summary,
@@ -447,12 +449,13 @@ def notify_debate_outcome(
             )
 
     if pr_repo and commit_sha:
+        report["status_posted"] = False
         try:
             from api.github_app import post_commit_status
 
             state = "success" if merged else "failure"
             description = "Janus review passed" if merged else "Janus review found issues"
-            post_commit_status(
+            report["status_posted"] = post_commit_status(
                 pr_repo=pr_repo,
                 commit_sha=commit_sha,
                 state=state,
@@ -465,7 +468,7 @@ def notify_debate_outcome(
 
     effective_webhook = webhook_url or settings.DEFAULT_WEBHOOK_URL
     if effective_webhook:
-        post_webhook(
+        report["webhook_posted"] = post_webhook(
             effective_webhook,
             {
                 "debate_id": debate_id,
@@ -474,3 +477,9 @@ def notify_debate_outcome(
                 "summary": summary,
             },
         )
+    report["delivered"] = (
+        ("review_posted" not in report or bool(report["review_posted"] or report.get("comment_posted")))
+        and report.get("status_posted", True)
+        and report.get("webhook_posted", True)
+    )
+    return report

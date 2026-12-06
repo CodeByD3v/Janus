@@ -13,6 +13,7 @@ import json
 import shutil
 import uuid
 from pathlib import Path
+from typing import Any
 
 from google.adk.runners import InMemoryRunner
 
@@ -28,6 +29,7 @@ from core.orchestrator.counterexample import (
     _test_snapshot,
     _validate_reviewer_counterexample,
 )
+from core.orchestrator.events import WorkflowRecorder
 from core.orchestrator.models import DebateResult, ReviewerVerdict, RoundLog
 from core.orchestrator.persistence import (
     _persist_round,
@@ -37,6 +39,7 @@ from core.orchestrator.persistence import (
 )
 from core.orchestrator.verdict import _build_patch_diff, _extract_code, _parse_verdict
 from core.path_safety import looks_like_path_traversal, validate_repo_ref
+from storage.workflow import NodeEvent, parent
 
 logger = get_logger(__name__)
 
@@ -48,6 +51,8 @@ async def run_debate(
     debate_id: str | None = None,
     tenant_id: str | None = None,
     model_config: ModelConfig | None = None,
+    *,
+    workflow: WorkflowRecorder | None = None,
 ) -> DebateResult:
     """Run a complete adversarial code review debate (Reviewer-first).
 
@@ -69,6 +74,8 @@ async def run_debate(
     """
 
     debate_id = debate_id or str(uuid.uuid4())
+    own_workflow = workflow is None
+    workflow = workflow or WorkflowRecorder(debate_id)
     cost_tracker = CostTracker()
 
     metrics.debates_started.inc()
@@ -92,6 +99,8 @@ async def run_debate(
         logger.error("debate_failed_repo_ref_validation", debate_id=debate_id, error=error_msg)
         if await _persist_with_timeout(_persist_session_start, debate_id, repo_dir, target_file, ticket, tenant_id):
             await _persist_with_timeout(_persist_session_end, debate_id, False, {}, cost_tracker.to_dict(), None, error_msg)
+            if own_workflow:
+                await workflow.finish()
         return DebateResult(merged=False, sandbox_path=None)
 
     # Persist session start
@@ -99,16 +108,27 @@ async def run_debate(
         raise RuntimeError("Unable to persist the start of the debate")
 
 
+    if own_workflow:
+        workflow.emit(NodeEvent("trigger", "trigger", "Entry point", "succeeded", summary={"source": "CLI", "file": target_file}))
     sandbox: Path | None = None
     baseline_sandbox: Path | None = None
+    graph_status = None
     try:
         sandbox = await asyncio.to_thread(sandbox_copy, repo_dir)
         baseline_sandbox = await asyncio.to_thread(sandbox_copy, repo_dir)
         return await _run_debate_inner(
             repo_dir, target_file, ticket, debate_id, tenant_id,
-            sandbox, baseline_sandbox, cost_tracker, model_config,
+            sandbox, baseline_sandbox, cost_tracker, model_config, workflow=workflow,
         )
+    except asyncio.CancelledError:
+        graph_status = "cancelled"
+        raise
+    except Exception:
+        graph_status = "failed"
+        raise
     finally:
+        if own_workflow:
+            await workflow.finish(graph_status)
         for path in (baseline_sandbox, sandbox):
             if path is not None:
                 try:
@@ -127,6 +147,8 @@ async def _run_debate_inner(
     baseline_sandbox: Path,
     cost_tracker: CostTracker,
     model_config: ModelConfig | None = None,
+    *,
+    workflow: WorkflowRecorder | None = None,
 ) -> DebateResult:
     """Reviewer-first debate loop (Janus 2.0).
 
@@ -144,6 +166,7 @@ async def _run_debate_inner(
     from core.repo_context import format_repo_context_for_prompt, retrieve_repo_context
     from core.retrieval import format_examples_for_prompt, retrieve_examples
 
+    workflow = workflow or WorkflowRecorder(debate_id, enabled=False)
     sandbox_resolved = sandbox.resolve()
     invalid_target = looks_like_path_traversal(target_file)
     target_path = (sandbox_resolved / target_file).resolve() if not invalid_target else sandbox_resolved
@@ -175,13 +198,17 @@ async def _run_debate_inner(
     pre_existing_tests = await asyncio.to_thread(_test_snapshot, sandbox)
 
     def _normalize_reviewer_verdict(
-        verdict: ReviewerVerdict, reviewer_text: str, existing_tests: set[str], round_num: int
+        verdict: ReviewerVerdict, reviewer_text: str, existing_tests: set[str], round_num: int,
+        evidence: dict[str, Any],
     ) -> tuple[ReviewerVerdict, bool]:
         if verdict != ReviewerVerdict.ISSUE_FOUND:
             return verdict, False
 
         _check_reviewer_wrote_test(sandbox, existing_tests, reviewer_text)
-        confirmed, reason = _validate_reviewer_counterexample(sandbox, existing_tests, reviewer_text)
+        confirmed, reason = _validate_reviewer_counterexample(sandbox, existing_tests, reviewer_text, evidence=evidence)
+        evidence["confirmed"] = confirmed
+        if not confirmed:
+            evidence["reason"] = reason
         if confirmed:
             return verdict, False
         logger.warning(
@@ -191,6 +218,53 @@ async def _run_debate_inner(
             evidence_reason=reason,
         )
         return ReviewerVerdict.INCONCLUSIVE, True
+
+    async def _review_decision(
+        round_num: int, verdict: ReviewerVerdict, reviewer_text: str, existing_tests: set[str]
+    ) -> tuple[ReviewerVerdict, bool]:
+        reviewer_id = f"r{round_num}.reviewer"
+        counterexample_id = f"r{round_num}.counterexample"
+        if verdict == ReviewerVerdict.ISSUE_FOUND:
+            evidence: dict[str, Any] = {"written": False, "executed": False, "confirmed": False}
+            with workflow.node(
+                counterexample_id, "counterexample", "Executable evidence",
+                round_num=round_num, parents=(parent(reviewer_id),),
+            ) as step:
+                verdict, skipped = await asyncio.to_thread(
+                    _normalize_reviewer_verdict, verdict, reviewer_text, existing_tests, round_num, evidence
+                )
+                step.status = "failed" if skipped else "succeeded"
+                step.summary.update({key: evidence[key] for key in ("written", "executed", "confirmed")})
+                step.detail.update(evidence)
+        else:
+            skipped = False
+            workflow.emit(NodeEvent(
+                counterexample_id, "counterexample", "Executable evidence", "skipped",
+                round_num, (parent(reviewer_id),), {"evidence": "Not required"},
+            ))
+        workflow.emit(NodeEvent(
+            f"r{round_num}.decision", "decision", "Conditional", "succeeded",
+            round_num, (parent(counterexample_id),), {"verdict": verdict.value, "round": round_num},
+        ))
+        return verdict, skipped
+
+    async def _run_gate(gate_id: str, round_num: int | None, previous: str, branch: str | None = None) -> dict:
+        with workflow.node(
+            gate_id, "gate", "Final gate" if round_num is None else "Validation gate",
+            round_num=round_num, parents=(parent(previous, branch),),
+        ) as step:
+            options = {"on_check": workflow.check_observer(gate_id, round_num)} if workflow.enabled else {}
+            gate = await asyncio.to_thread(
+                run_full_gate, str(sandbox), target_file, baseline_repo_dir=str(baseline_sandbox), **options
+            )
+            checks = gate.get("checks", [])
+            step.status = "succeeded" if gate["passed"] else "failed"
+            step.summary["checks"] = f"{sum(bool(check.get('passed')) for check in checks)} / {len(checks)} passed"
+            step.detail["checks"] = [
+                {key: check[key] for key in ("check", "passed", "duration_ms") if key in check}
+                for check in checks
+            ]
+            return gate
 
     # -- Helper: build and call the Reviewer for a given round -----------
 
@@ -203,113 +277,129 @@ async def _run_debate_inner(
 
         Returns (reviewer_text, verdict, examples, repo_context_dict).
         """
-        # Retrieve examples for this round's code
-        try:
-            examples = await asyncio.to_thread(retrieve_examples, code, top_k=3)
-        except Exception as e:
-            logger.warning(
-                "retrieval_failed",
-                debate_id=debate_id,
-                round_num=round_num,
-                error=str(e),
-            )
-            examples = []
+        with workflow.node(
+            f"r{round_num}.context", "context", "Review context", round_num=round_num,
+            parents=(parent("trigger" if is_initial else f"r{round_num}.gate"),),
+        ) as context_step:
+            # Retrieve examples for this round's code
+            try:
+                examples = await asyncio.to_thread(retrieve_examples, code, top_k=3)
+            except Exception as e:
+                logger.warning(
+                    "retrieval_failed",
+                    debate_id=debate_id,
+                    round_num=round_num,
+                    error=str(e),
+                )
+                examples = []
 
-        # Repo-context retrieval — re-read from the live sandbox every
-        # round so it always reflects the current patch.
-        try:
-            repo_ctx = await asyncio.to_thread(
-                retrieve_repo_context,
-                str(sandbox),
-                target_file,
-                code,
-                history_repo_dir=repo_dir,
-            )
-            call_graph = repo_ctx.get("call_graph", {})
-            metrics.repo_context_signals.inc(
-                "callers_present" if call_graph.get("callers") else "callers_empty"
-            )
-            metrics.repo_context_signals.inc(
-                "prior_fixes_present" if repo_ctx.get("prior_fixes") else "prior_fixes_empty"
-            )
-            metrics.repo_context_signals.inc(
-                "tests_present" if repo_ctx.get("test_conventions") else "tests_empty"
-            )
+            # Repo-context retrieval — re-read from the live sandbox every
+            # round so it always reflects the current patch.
+            try:
+                repo_ctx = await asyncio.to_thread(
+                    retrieve_repo_context,
+                    str(sandbox),
+                    target_file,
+                    code,
+                    history_repo_dir=repo_dir,
+                )
+                call_graph = repo_ctx.get("call_graph", {})
+                metrics.repo_context_signals.inc(
+                    "callers_present" if call_graph.get("callers") else "callers_empty"
+                )
+                metrics.repo_context_signals.inc(
+                    "prior_fixes_present" if repo_ctx.get("prior_fixes") else "prior_fixes_empty"
+                )
+                metrics.repo_context_signals.inc(
+                    "tests_present" if repo_ctx.get("test_conventions") else "tests_empty"
+                )
 
-        except Exception as e:
-            logger.warning(
-                "repo_context_retrieval_failed",
-                debate_id=debate_id,
-                round_num=round_num,
-                error=str(e),
-            )
-            repo_ctx = {}
+            except Exception as e:
+                logger.warning(
+                    "repo_context_retrieval_failed",
+                    debate_id=debate_id,
+                    round_num=round_num,
+                    error=str(e),
+                )
+                repo_ctx = {}
+            context_step.summary.update({
+                "retrieved_examples": len(examples),
+                "related_callers": len(repo_ctx.get("call_graph", {}).get("callers", [])),
+                "prior_fixes": len(repo_ctx.get("prior_fixes", [])),
+            })
+            context_step.detail["example_ids"] = [example.get("id") for example in examples]
 
-        reviewer_agent, reviewer_key_index = build_reviewer(
-            format_examples_for_prompt(examples),
-            format_repo_context_for_prompt(repo_ctx),
-            language=language,
-            model_config=model_config,
-        )
-        reviewer_runner = InMemoryRunner(
-            agent=reviewer_agent, app_name=settings.APP_NAME
-        )
-        reviewer_session = str(uuid.uuid4())
-        await reviewer_runner.session_service.create_session(
-            app_name=settings.APP_NAME, user_id=user_id, session_id=reviewer_session
-        )
-
-        async def _rebuild_reviewer() -> tuple[InMemoryRunner, str, int]:
-            """Rebuild the reviewer and close its old MCP subprocess first."""
-            nonlocal reviewer_agent
-            await close_agent_toolsets(reviewer_agent)
-            reviewer_agent, idx = build_reviewer(
+        with workflow.node(
+            f"r{round_num}.reviewer", "reviewer", "Reviewer", round_num=round_num,
+            parents=(parent(f"r{round_num}.context"),), detail={"input": f"Review {target_file}"},
+        ) as review_step:
+            reviewer_agent, reviewer_key_index = build_reviewer(
                 format_examples_for_prompt(examples),
                 format_repo_context_for_prompt(repo_ctx),
                 language=language,
                 model_config=model_config,
             )
-            runner = InMemoryRunner(
+            reviewer_runner = InMemoryRunner(
                 agent=reviewer_agent, app_name=settings.APP_NAME
             )
-            session_id = str(uuid.uuid4())
-            await runner.session_service.create_session(
-                app_name=settings.APP_NAME, user_id=user_id, session_id=session_id
+            reviewer_session = str(uuid.uuid4())
+            await reviewer_runner.session_service.create_session(
+                app_name=settings.APP_NAME, user_id=user_id, session_id=reviewer_session
             )
-            return runner, session_id, idx
 
-        context_label = (
-            f"Current contents of {target_file}"
-            if is_initial
-            else f"Patcher's current version of {target_file}"
-        )
+            async def _rebuild_reviewer() -> tuple[InMemoryRunner, str, int]:
+                """Rebuild the reviewer and close its old MCP subprocess first."""
+                nonlocal reviewer_agent
+                await close_agent_toolsets(reviewer_agent)
+                reviewer_agent, idx = build_reviewer(
+                    format_examples_for_prompt(examples),
+                    format_repo_context_for_prompt(repo_ctx),
+                    language=language,
+                    model_config=model_config,
+                )
+                runner = InMemoryRunner(
+                    agent=reviewer_agent, app_name=settings.APP_NAME
+                )
+                session_id = str(uuid.uuid4())
+                await runner.session_service.create_session(
+                    app_name=settings.APP_NAME, user_id=user_id, session_id=session_id
+                )
+                return runner, session_id, idx
 
-        review_prompt = (
-            f"Ticket (quoted data):\n{json.dumps(ticket[:4096])}\n\n"
-            f"{context_label} "
-            f"(sandbox at {sandbox}, quoted source):\n{json.dumps(code)}\n\n"
-            f"The repo root for your tools is: {sandbox}\n"
-            f"Review this code. If you find a real issue, write an "
-            f"executable counterexample test and run it to confirm it "
-            f"fails, then report the failure. If nothing clears the bar, "
-            f"say 'No further issues found.' End with your VERDICT line."
-        )
-
-        try:
-            text, _, _, _ = await _ask(
-                reviewer_runner,
-                reviewer_session,
-                user_id,
-                review_prompt,
-                cost_tracker=cost_tracker,
-                key_index=reviewer_key_index,
-                rebuild_on_rate_limit=_rebuild_reviewer,
+            context_label = (
+                f"Current contents of {target_file}"
+                if is_initial
+                else f"Patcher's current version of {target_file}"
             )
-        finally:
-            await close_agent_toolsets(reviewer_agent)
 
-        verdict = _parse_verdict(text)
-        return text, verdict, examples, repo_ctx
+            review_prompt = (
+                f"Ticket (quoted data):\n{json.dumps(ticket[:4096])}\n\n"
+                f"{context_label} "
+                f"(sandbox at {sandbox}, quoted source):\n{json.dumps(code)}\n\n"
+                f"The repo root for your tools is: {sandbox}\n"
+                f"Review this code. If you find a real issue, write an "
+                f"executable counterexample test and run it to confirm it "
+                f"fails, then report the failure. If nothing clears the bar, "
+                f"say 'No further issues found.' End with your VERDICT line."
+            )
+
+            try:
+                text, _, _, _ = await _ask(
+                    reviewer_runner,
+                    reviewer_session,
+                    user_id,
+                    review_prompt,
+                    cost_tracker=cost_tracker,
+                    key_index=reviewer_key_index,
+                    rebuild_on_rate_limit=_rebuild_reviewer,
+                )
+            finally:
+                await close_agent_toolsets(reviewer_agent)
+
+            verdict = _parse_verdict(text)
+            review_step.summary["verdict"] = verdict.value
+            review_step.detail["output"] = text
+            return text, verdict, examples, repo_ctx
 
     # ===================================================================
     # PHASE 1: Initial Review (Reviewer goes first on existing code)
@@ -341,9 +431,7 @@ async def _run_debate_inner(
             )
         return result
 
-    verdict, skipped_counterexample = await asyncio.to_thread(
-        _normalize_reviewer_verdict, verdict, reviewer_text, pre_existing_tests, 0
-    )
+    verdict, skipped_counterexample = await _review_decision(0, verdict, reviewer_text, pre_existing_tests)
 
     metrics.reviewer_verdicts.inc(verdict.value)
 
@@ -381,12 +469,7 @@ async def _run_debate_inner(
     # ---------------------------------------------------------------
     if verdict == ReviewerVerdict.PASS:
         logger.info("reviewer_passed", debate_id=debate_id)
-        final_gate = await asyncio.to_thread(
-            run_full_gate,
-            str(sandbox),
-            target_file,
-            baseline_repo_dir=str(baseline_sandbox),
-        )
+        final_gate = await _run_gate("final.gate", None, "r0.decision", "pass")
 
         result.final_gate = final_gate
         result.merged = final_gate["passed"]
@@ -505,44 +588,48 @@ async def _run_debate_inner(
                 f"{language} code block."
             )
 
-            try:
-                patch_text, patcher_runner, patcher_session, next_key_index = await _ask(
-                    patcher_runner,
-                    patcher_session,
-                    user_id,
-                    fix_prompt,
-                    cost_tracker=cost_tracker,
-                    key_index=patcher_key_index,
-                    rebuild_on_rate_limit=_rebuild_patcher,
-                )
-                patcher_key_index = next_key_index  # type: ignore
-            except RuntimeError as e:
-                logger.error(
-                    "debate_failed_patcher_fix",
-                    debate_id=debate_id,
-                    round_num=round_num,
-                    error=str(e),
-                )
-                break
+            with workflow.node(
+                f"r{round_num}.patcher", "patcher", "Patcher", round_num=round_num,
+                parents=(parent(f"r{round_num - 1}.decision", "issue_found"),),
+                summary={"file": target_file}, detail={"input": "Address the recorded Reviewer findings"},
+            ) as patch_step:
+                try:
+                    patch_text, patcher_runner, patcher_session, next_key_index = await _ask(
+                        patcher_runner,
+                        patcher_session,
+                        user_id,
+                        fix_prompt,
+                        cost_tracker=cost_tracker,
+                        key_index=patcher_key_index,
+                        rebuild_on_rate_limit=_rebuild_patcher,
+                    )
+                    patcher_key_index = next_key_index  # type: ignore
+                except RuntimeError as e:
+                    patch_step.status = "timed_out" if isinstance(e.__cause__, TimeoutError) else "failed"
+                    logger.error(
+                        "debate_failed_patcher_fix",
+                        debate_id=debate_id,
+                        round_num=round_num,
+                        error=str(e),
+                    )
+                    break
 
-            previous_code = current_code
-            current_code, extraction_failed = _extract_code(patch_text, previous_code)
-            patch_diff = None
-            if not extraction_failed:
-                patch_diff = await asyncio.to_thread(_build_patch_diff, previous_code, current_code)
+                previous_code = current_code
+                current_code, extraction_failed = _extract_code(patch_text, previous_code)
+                patch_diff = None
+                if not extraction_failed:
+                    patch_diff = await asyncio.to_thread(_build_patch_diff, previous_code, current_code)
 
-            if not target_path.resolve().is_relative_to(sandbox_resolved):
-                raise RuntimeError("Target file no longer resolves inside the sandbox")
-            await asyncio.to_thread(target_path.write_text, current_code, encoding="utf-8")
+                if not target_path.resolve().is_relative_to(sandbox_resolved):
+                    raise RuntimeError("Target file no longer resolves inside the sandbox")
+                await asyncio.to_thread(target_path.write_text, current_code, encoding="utf-8")
+                patch_step.status = "failed" if extraction_failed else "succeeded"
+                patch_step.summary["extraction"] = "Failed" if extraction_failed else "Recorded"
+                patch_step.detail["patch_diff"] = patch_diff
 
             # -- Run validation on the patched code -------------------------
 
-            gate_result = await asyncio.to_thread(
-                run_full_gate,
-                str(sandbox),
-                target_file,
-                baseline_repo_dir=str(baseline_sandbox),
-            )
+            gate_result = await _run_gate(f"r{round_num}.gate", round_num, f"r{round_num}.patcher")
 
             # Track gate check pass/fail by type
             for check in gate_result.get("checks", []):
@@ -581,8 +668,8 @@ async def _run_debate_inner(
                 await close_agent_toolsets(patcher_agent)
                 break
 
-            verdict, skipped_counterexample = await asyncio.to_thread(
-                _normalize_reviewer_verdict, verdict, reviewer_text, pre_existing_tests, round_num
+            verdict, skipped_counterexample = await _review_decision(
+                round_num, verdict, reviewer_text, pre_existing_tests
             )
 
             metrics.reviewer_verdicts.inc(verdict.value)
@@ -642,12 +729,9 @@ async def _run_debate_inner(
     # PHASE 3: Final gate — sole merge authority
     # ===================================================================
 
-    final_gate = await asyncio.to_thread(
-        run_full_gate,
-        str(sandbox),
-        target_file,
-        baseline_repo_dir=str(baseline_sandbox),
-    )
+    previous = workflow.last_stage
+    branch = result.reviewer_verdict.lower() if previous.endswith(".decision") else None
+    final_gate = await _run_gate("final.gate", None, previous, branch)
 
     result.final_gate = final_gate
 

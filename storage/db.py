@@ -328,6 +328,10 @@ def sweep_zombie_session_ids(
             swept_running=len(result["swept_running"]),
             swept_queued=len(result["swept_queued"]),
         )
+        from storage.workflow import close_recorded_workflow
+
+        for debate_id in result["swept_running"] + result["swept_queued"]:
+            close_recorded_workflow(debate_id)
     return result
 
 

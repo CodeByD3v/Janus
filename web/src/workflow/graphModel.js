@@ -17,14 +17,22 @@ export function collectGraph(events) {
 export function nodePosition(node, terminalRound = 0) {
   if (node.node_id === 'trigger') return { x: 0, y: SPINE + 25 };
   const gateOffset = { linter: 0, type_check: 1, tests: 2, security_scan: 3 };
+  const checkOffset = (check) => gateOffset[check] ?? (check.startsWith('check_') ? Number(check.slice(6)) - 1 : NaN);
+  const gatePosition = (start, index) => ({ x: start + (index % 4) * 228, y: 486 + Math.floor(index / 4) * 210 });
+  const finalStart = terminalRound ? (terminalRound + 1) * ROUND_WIDTH - 256 : ROUND_ORIGIN + 4 * 272;
+  if (node.node_id.startsWith('final.gate.')) {
+    const index = checkOffset(node.node_id.slice('final.gate.'.length));
+    if (Number.isInteger(index) && index >= 0) return gatePosition(finalStart, index);
+  }
   const match = /^r(\d+)\.([^.]+)(?:\.([^.]+))?$/.exec(node.node_id);
   if (match) {
     const [, value, step, check] = match;
     const round = Number(value);
     const start = round === 0 ? ROUND_ORIGIN : round * ROUND_WIDTH - 256;
     const slot = ROUND_STEPS.indexOf(step);
-    if (step === 'gate' && Object.hasOwn(gateOffset, check)) {
-      return { x: start + 272 + gateOffset[check] * 228, y: 486 };
+    if (step === 'gate' && check) {
+      const index = checkOffset(check);
+      if (Number.isInteger(index) && index >= 0) return gatePosition(start + 272, index);
     }
     if (slot >= 0 && !check) {
       return { x: start + (round === 0 ? Math.max(0, slot - 2) : slot) * 272, y: SPINE + slot % 2 * 32 };
@@ -32,8 +40,7 @@ export function nodePosition(node, terminalRound = 0) {
   }
   const final = FINAL_STEPS.indexOf(node.node_id);
   if (final >= 0) {
-    const start = terminalRound ? (terminalRound + 1) * ROUND_WIDTH - 256 : ROUND_ORIGIN + 4 * 272;
-    return { x: start + final * 272, y: SPINE + final % 2 * 32 };
+    return { x: finalStart + final * 272, y: SPINE + final % 2 * 32 };
   }
 
   // Put extension nodes on a separate lane using their identity, so a late

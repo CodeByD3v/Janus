@@ -3,19 +3,45 @@ import { X } from 'lucide-react';
 import ActivityTimeline from '../components/ActivityTimeline';
 import DiffViewer from '../components/DiffViewer';
 import GateChecklist from '../components/GateChecklist';
+import { displayNode } from './graphTransport';
 import { KeyValues, NodeIcon, NodePreview, StatusChip } from './WorkflowNodes';
 import { formatDuration, humanize } from './graphModel';
 
-export default function WorkflowInspector({ event, status, debate, raw, onClose }) {
+export default function WorkflowInspector({ event, status, debate, raw, onClose, url, apiKey, isAdmin }) {
   const [tab, setTab] = useState('node');
   const [side, setSide] = useState('output');
   const closeButton = useRef(null);
+  const detailRequest = useRef(null);
+  const [recorded, setRecorded] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   useEffect(() => { closeButton.current?.focus(); }, []);
+  useEffect(() => () => detailRequest.current?.abort(), []);
 
-  const { detail = {} } = event;
+  const displayed = recorded?.seq === event.seq ? recorded : event;
+  const { detail = {} } = displayed;
   const checks = detail.checks || detail.gate_result?.checks || [];
   const gate = checks.length ? { checks, passed: detail.gate_result?.passed ?? checks.every((check) => check.passed) } : null;
   const tabs = ['overview', 'node', 'gate', 'timeline'];
+
+  async function loadDetail() {
+    const controller = new AbortController();
+    detailRequest.current = controller;
+    setLoading(true);
+    setError('');
+    try {
+      const response = await fetch(`${url}/nodes/${encodeURIComponent(event.node_id)}`, {
+        headers: { 'X-API-Key': apiKey }, signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('Recorded details are unavailable.');
+      const node = displayNode(await response.json(), isAdmin);
+      if (!controller.signal.aborted) setRecorded(node);
+    } catch {
+      if (!controller.signal.aborted) setError('Recorded details are unavailable.');
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
 
   return (
     <aside className="wf-inspector" role="dialog" aria-label="Workflow inspector">
@@ -44,14 +70,20 @@ export default function WorkflowInspector({ event, status, debate, raw, onClose 
         {tab === 'node' && (
           <>
             <StatusChip status={status} />
-            {raw ? <pre className="wf-pre wf-raw">{JSON.stringify(event, null, 2)}</pre> : (
+            {url && detail.truncated && displayed === event && (
+              <button className="wf-text-action" onClick={loadDetail} disabled={loading}>
+                {loading ? 'Loading details…' : 'Load recorded details'}
+              </button>
+            )}
+            {error && <p role="alert">{error}</p>}
+            {raw ? <pre className="wf-pre wf-raw">{JSON.stringify(displayed, null, 2)}</pre> : (
               <>
                 <KeyValues values={event.summary} />
                 <div className="wf-segment" aria-label="Inspector input or output">
                   {['input', 'output'].map((value) => <button key={value} aria-pressed={side === value} onClick={() => setSide(value)}>{humanize(value)}</button>)}
                 </div>
                 {(side !== 'output' || event.kind !== 'patcher' || detail.output) && (
-                  <NodePreview event={event} side={side} />
+                  <NodePreview event={displayed} side={side} />
                 )}
                 {event.kind === 'counterexample' && side === 'output' && (
                   <>
