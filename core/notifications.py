@@ -151,7 +151,7 @@ def format_debate_summary(
 
     for r in rounds:
         round_num = r.get("round_num")
-        reviewer_text = _clean_llm_text((r.get("reviewer_text") or "").strip())
+        reviewer_text = _clean_llm_text(r.get("reviewer_final_answer"))
         stop_reason = r.get("stop_reason")
         gate_result = r.get("gate_result") or {}
         gate_passed = gate_result.get("passed")
@@ -170,11 +170,11 @@ def format_debate_summary(
             snippet = snippet.replace('\n', ' ')
             lines.append(f"> {snippet}")
 
-        patch_text = _clean_llm_text((r.get("patch_text") or "").strip())
+        patch_text = _clean_llm_text(r.get("patch_final_answer"))
         if patch_text:
             lines.append("")
             lines.append("<details>")
-            lines.append(f"<summary>View Patcher Fix (Round {round_num})</summary>")
+            lines.append(f"<summary>Patcher summary (Round {round_num})</summary>")
             lines.append("")
             lines.append(f"{patch_text}")
             lines.append("")

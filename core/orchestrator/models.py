@@ -31,6 +31,8 @@ class RoundLog:
     code_extraction_failed: bool = False
     reviewer_skipped_counterexample: bool = False
     patch_diff: str | None = None
+    patch_final_answer: str | None = None
+    reviewer_final_answer: str | None = None
 
 
 @dataclass

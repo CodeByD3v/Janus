@@ -93,13 +93,13 @@ def test_summary_includes_round_details():
     rounds = [
         {
             "round_num": 1,
-            "reviewer_text": "Found a null pointer issue in average_price.",
+            "reviewer_final_answer": "Found a null pointer issue in average_price.",
             "gate_result": {"passed": False},
             "stop_reason": None,
         },
         {
             "round_num": 2,
-            "reviewer_text": "No further issues found.",
+            "reviewer_final_answer": "No further issues found.",
             "gate_result": {"passed": True},
             "stop_reason": "reviewer_satisfied",
         },
@@ -113,7 +113,7 @@ def test_summary_includes_round_details():
 
 def test_summary_truncates_long_reviewer_text():
     long_text = "x" * 1000
-    rounds = [{"round_num": 1, "reviewer_text": long_text, "gate_result": {}}]
+    rounds = [{"round_num": 1, "reviewer_final_answer": long_text, "gate_result": {}}]
     summary = format_debate_summary("d3", False, rounds, None)
     assert "…" in summary
     assert len(summary) < len(long_text) + 200
@@ -644,11 +644,7 @@ def test_clean_llm_text_does_not_redact_unrelated_paths():
 
 
 def test_format_debate_summary_end_to_end_leak_regression():
-    """Reproduces the exact leak pattern from the live GitHub App test:
-    a round whose reviewer_text is raw tool-call JSON plus a sandbox path,
-    and a patch_text containing internal monologue-prefixed prose. The
-    JSON/path leak must be gone from the rendered comment; the prose is
-    intentionally left alone (see _clean_llm_text's docstring)."""
+    """Publish only display answers, including when historical prose is present."""
     rounds = [
         {
             "round_num": 0,
@@ -663,12 +659,14 @@ def test_format_debate_summary_end_to_end_leak_regression():
         {
             "round_num": 1,
             "reviewer_text": "normalize_name(None) crashes with AttributeError.",
+            "reviewer_final_answer": "Missing names need an explicit default.",
             "patch_text": (
                 '{"name": "run_candidate_test", "arguments":{"filename": '
                 '"test_none_input.py", "repo_dir": "C:\\\\Users\\\\LENOVO\\\\'
                 'AppData\\\\Local\\\\Temp\\\\adv_review_sandbox_itdlph61"}}\n'
                 "Wait, I am the Patcher, not the Reviewer. Fixed the type hint."
             ),
+            "patch_final_answer": "Return an empty string for missing names.",
             "stop_reason": None,
             "gate_result": {"passed": True},
         },
@@ -679,5 +677,8 @@ def test_format_debate_summary_end_to_end_leak_regression():
     assert "LENOVO" not in summary
     assert '"arguments"' not in summary
     assert "write_candidate_test" not in summary
-    # The prose sentence is expected to remain -- see docstring note above.
-    assert "Fixed the type hint." in summary
+    assert "Wait, I am the Patcher" not in summary
+    assert "Fixed the type hint." not in summary
+    assert "AttributeError" not in summary
+    assert "Missing names need an explicit default." in summary
+    assert "Return an empty string for missing names." in summary

@@ -112,18 +112,19 @@ export default function LiveDebateView({ debateId, apiKey, isAdmin, onBack }) {
                         <span className="text-xs font-medium text-gray-600">{round.reviewer_verdict}</span>
                       )}
                     </div>
-                    {round.reviewer_text && (
+                    {round.reviewer_final_answer && (
                       <div className="mb-4">
                         <h3 className="mb-1 text-sm font-semibold">Reviewer</h3>
-                        <p className="whitespace-pre-wrap break-words text-sm text-gray-700">{round.reviewer_text}</p>
+                        <p className="whitespace-pre-wrap break-words text-sm text-gray-700">{round.reviewer_final_answer}</p>
                       </div>
                     )}
-                    {(round.patch_diff != null || round.patch_text) && (
+                    {(round.patch_diff != null || round.patch_final_answer) && (
                       <div className="mb-4">
                         <h3 className="mb-1 text-sm font-semibold">Patcher</h3>
-                        {round.patch_diff != null
-                          ? <DiffViewer patchDiff={round.patch_diff} filename={debate.target_file} />
-                          : <pre className="overflow-auto rounded-lg bg-gray-50 p-3 text-xs">{round.patch_text}</pre>}
+                        {round.patch_final_answer && (
+                          <p className="mb-2 whitespace-pre-wrap break-words text-sm text-gray-700">{round.patch_final_answer}</p>
+                        )}
+                        {round.patch_diff != null && <DiffViewer patchDiff={round.patch_diff} filename={debate.target_file} />}
                       </div>
                     )}
                     {round.gate_result?.checks?.length > 0 && (

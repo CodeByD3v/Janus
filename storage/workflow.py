@@ -104,6 +104,14 @@ def _limited_fields(value: dict[str, Any], limit: int) -> dict[str, Any]:
     return result
 
 
+def _public_node_detail(event: NodeEvent) -> dict[str, Any]:
+    if event.kind not in {"reviewer", "patcher"}:
+        return event.detail
+    # Earlier workers recorded their entire visible response under output.
+    fields = ("input", "final_answer", "patch_diff", "example_ids", "truncated")
+    return {key: event.detail[key] for key in fields if key in event.detail}
+
+
 def _event_row(debate_id: str, event: NodeEvent) -> DebateEvent:
     return DebateEvent(
         session_id=debate_id,
@@ -114,7 +122,7 @@ def _event_row(debate_id: str, event: NodeEvent) -> DebateEvent:
         round_num=event.round,
         parents_json=_json(event.parents),
         summary_json=_json(_limited_fields(_clean(event.summary, admin=True), 2048)),
-        detail_json=_json(_limited_fields(_clean(event.detail, admin=True), DETAIL_BYTES)),
+        detail_json=_json(_limited_fields(_clean(_public_node_detail(event), admin=True), DETAIL_BYTES)),
         started_at=event.started_at,
         finished_at=event.finished_at,
         duration_ms=event.duration_ms,
@@ -160,7 +168,7 @@ def event_payload(
         "duration_ms": event.duration_ms, "occurred_at": _iso(event.occurred_at),
         "server_time": _iso(datetime.now(UTC)),
         "summary": _limited_fields(_clean(event.summary, admin=admin), 2048),
-        "detail": _limited_fields(_clean(event.detail, admin=admin), detail_limit),
+        "detail": _limited_fields(_clean(_public_node_detail(event), admin=admin), detail_limit),
     }
 
 

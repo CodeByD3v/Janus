@@ -141,6 +141,8 @@ def run_migrations() -> None:
         },
         "debate_rounds": {
             "patch_diff": "TEXT",
+            "patch_final_answer": "TEXT",
+            "reviewer_final_answer": "TEXT",
             "reviewer_verdict": "VARCHAR(32)",
             "repo_context_signals_json": "TEXT",
             "stop_reason": "VARCHAR(64)",

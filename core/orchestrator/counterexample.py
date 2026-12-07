@@ -23,7 +23,7 @@ def _test_snapshot(sandbox: Path) -> set[str]:
 
 
 def _check_reviewer_wrote_test(
-    sandbox: Path, pre_existing_tests: set[str], reviewer_text: str
+    sandbox: Path, pre_existing_tests: set[str], reviewer_text: str, *, verdict: ReviewerVerdict | None = None
 ) -> bool:
 
     """Check if the Reviewer actually wrote a counterexample test file.
@@ -33,7 +33,7 @@ def _check_reviewer_wrote_test(
     """
     # Use the structured verdict to determine if a test is expected.
     # PASS and INCONCLUSIVE don't require a counterexample test.
-    verdict = _parse_verdict(reviewer_text)
+    verdict = verdict or _parse_verdict(reviewer_text)
     if verdict in (ReviewerVerdict.PASS, ReviewerVerdict.INCONCLUSIVE):
         return False  # Reviewer is satisfied or inconclusive, no test expected
 
@@ -58,6 +58,7 @@ def _validate_reviewer_counterexample(
     reviewer_text: str,
     *,
     evidence: dict[str, Any] | None = None,
+    verdict: ReviewerVerdict | None = None,
 ) -> tuple[bool, str]:
     """Require an ISSUE_FOUND critique to produce an executed failing test.
 
@@ -66,7 +67,7 @@ def _validate_reviewer_counterexample(
     Reviewer contract is satisfied only when ``run_candidate_test`` executes
     the new file and pytest reports at least one failed test.
     """
-    if _parse_verdict(reviewer_text) != ReviewerVerdict.ISSUE_FOUND:
+    if (verdict or _parse_verdict(reviewer_text)) != ReviewerVerdict.ISSUE_FOUND:
         return True, "not_required"
 
     tests_dir = sandbox / "tests"

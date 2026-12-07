@@ -86,11 +86,11 @@ def _legacy_nodes(session: DebateSession, rounds: list[Round]) -> list[NodeEvent
     for item in rounds:
         number = item.round_num
         prefix = f"r{number}"
-        if number and (item.patch_text or item.patch_diff is not None or item.code_extraction_failed):
+        if number > 0:
             add(
                 f"{prefix}.patcher", "patcher", "Patcher", "failed" if item.code_extraction_failed else "succeeded",
                 round_num=number, summary={"file": session.target_file},
-                detail={"patch_diff": item.patch_diff}, branch=previous_verdict,
+                detail={"patch_diff": item.patch_diff, "final_answer": item.patch_final_answer}, branch=previous_verdict,
             )
         gate = item.gate_result or {}
         if gate.get("checks"):
@@ -98,7 +98,7 @@ def _legacy_nodes(session: DebateSession, rounds: list[Round]) -> list[NodeEvent
                 round_num=number, detail={"checks": gate["checks"]})
         if item.reviewer_text or item.reviewer_verdict:
             add(f"{prefix}.reviewer", "reviewer", "Reviewer", "failed" if item.stop_reason == "reviewer_error" else "succeeded",
-                round_num=number, summary={"verdict": item.reviewer_verdict}, detail={"output": item.reviewer_text})
+                round_num=number, summary={"verdict": item.reviewer_verdict}, detail={"final_answer": item.reviewer_final_answer})
         if item.reviewer_verdict and item.stop_reason != "reviewer_error":
             add(f"{prefix}.decision", "decision", "Conditional", "succeeded",
                 round_num=number, summary={"verdict": item.reviewer_verdict})

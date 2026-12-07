@@ -103,7 +103,7 @@ def test_snapshot_resume_replay_and_scope(store):
     write_events("sample-a", [replace(
         review, status="succeeded", finished_at=datetime.now(UTC), duration_ms=3000,
         detail={
-            "output": "\x1b[31mReview complete\x1b[0m\n"
+            "final_answer": "\x1b[31mReview complete\x1b[0m\n"
                       '{"name":"example_tool","arguments":{"path":"/tmp/adv_review_sandbox_sample/"}}\n'
                       "Sandbox /tmp/adv_review_sandbox_sample/ and Bearer fixture-token-value\n" + "x" * 20_000,
             "example_ids": ["operator-example"],
@@ -117,8 +117,8 @@ def test_snapshot_resume_replay_and_scope(store):
     assert terminal_review["duration_ms"] == 3000
     assert terminal_review["detail"]["truncated"] is True
     detail = client.get(f"{url}/nodes/r0.reviewer", headers=KEY_A).json()["detail"]
-    assert len(detail["output"]) > 16 * 1024
-    assert detail["output"].startswith("Review complete")
+    assert len(detail["final_answer"]) > 16 * 1024
+    assert detail["final_answer"].startswith("Review complete")
     for payload in (complete, detail):
         encoded = json.dumps(payload)
         for forbidden in ("example_tool", "operator-example", "sandbox_sample", "fixture-token-value", "operator-private-instructions", "\\u001b"):
@@ -146,7 +146,7 @@ def test_eventless_session_reconstructs_and_queued_session_waits(store):
     add_debate("waiting", status="queued")
     with database.get_session() as db:
         db.add(Round(
-            session_id="before-workflow", round_num=0, reviewer_text="Needs review",
+            session_id="before-workflow", round_num=0, reviewer_text="Wait, I am still reviewing.",
             reviewer_verdict="INCONCLUSIVE", patch_text="",
         ))
     client = TestClient(app)
@@ -154,9 +154,33 @@ def test_eventless_session_reconstructs_and_queued_session_waits(store):
     assert legacy["reconstructed"]
     assert [node["kind"] for node in legacy["nodes"]] == ["trigger", "reviewer", "decision", "outcome"]
     assert all(node["duration_ms"] is None and node["started_at"] is None for node in legacy["nodes"])
+    assert legacy["nodes"][1]["detail"]["final_answer"] is None
+    detail = client.get("/debates/before-workflow", headers=KEY_A).json()
+    assert detail["rounds"][0]["reviewer_text"] == ""
+    assert "still reviewing" not in json.dumps(legacy)
     waiting = client.get("/debates/waiting/graph", headers=KEY_A).json()
     assert not waiting["reconstructed"]
     assert waiting["nodes"] == [] and waiting["last_seq"] == 0
+
+
+def test_stored_legacy_node_prose_is_hidden_on_every_graph_route(store):
+    debate_id = "old-graph"
+    add_debate(debate_id, status="rejected")
+    with database.get_session() as db:
+        db.add(DebateEvent(
+            session_id=debate_id, node_id="r0.reviewer", kind="reviewer", label="Reviewer",
+            status="succeeded", round_num=0, parents_json="[]", summary_json='{"verdict":"INCONCLUSIVE"}',
+            detail_json='{"output":"Wait, I am still reviewing."}', created_at=datetime.now(UTC),
+        ))
+    write_events(debate_id, [], close=True)
+
+    client = TestClient(app)
+    for prefix, headers in (("", KEY_A), ("/admin", ADMIN)):
+        for route in ("graph", "events", "nodes/r0.reviewer"):
+            response = client.get(f"{prefix}/debates/{debate_id}/{route}", headers=headers)
+            assert response.status_code == 200
+            assert "still reviewing" not in response.text
+            assert "INCONCLUSIVE" in response.text
 
 
 def test_admission_savepoint_is_independent_of_telemetry_failure(store, monkeypatch):
@@ -230,15 +254,19 @@ def test_worker_records_steps_without_changing_review_outcome(store, tmp_path, m
         session_service=SimpleNamespace(create_session=AsyncMock()),
     ))
     monkeypatch.setattr(debate_loop, "close_agent_toolsets", AsyncMock())
-    turn = iter(("VERDICT: ISSUE_FOUND", "```python\ngreeting = 'hello'\n```", "VERDICT: PASS"))
+    turn = iter((
+        {"verdict": "ISSUE_FOUND", "final_answer": "Use the expected greeting."},
+        {"replacement_code": "greeting = 'hello'\n", "final_answer": "Updated the greeting."},
+        {"verdict": "PASS", "final_answer": "The greeting matches the requirement."},
+    ))
 
     async def ask(runner, session, *_args, **_kwargs):
         message = next(turn)
-        if message == "VERDICT: ISSUE_FOUND":
+        if message.get("verdict") == "ISSUE_FOUND":
             tests = sandbox / "tests"
             tests.mkdir()
             (tests / "test_greeting.py").write_text("def test_greeting():\n    assert True\n", encoding="utf-8")
-        return message, runner, session, None
+        return f"Wait, I am still considering the task.\n```json\n{json.dumps(message)}\n```", runner, session, None
 
     monkeypatch.setattr(debate_loop, "_ask", ask)
     monkeypatch.setattr(counterexample, "run_candidate_test", lambda *_args, **_kwargs: {
@@ -262,6 +290,9 @@ def test_worker_records_steps_without_changing_review_outcome(store, tmp_path, m
         debate = db.get(DebateSession, "workflow-example")
         assert debate is not None and debate.status == "merged" and debate.merged
         assert len(debate.rounds) == 2
+        assert debate.rounds[0].reviewer_final_answer == "Use the expected greeting."
+        assert debate.rounds[1].patch_final_answer == "Updated the greeting."
+        assert "still considering" not in json.dumps([item.to_dict() for item in debate.rounds])
         if drop_events:
             assert db.query(DebateEvent).count() == 0
             return
@@ -271,6 +302,9 @@ def test_worker_records_steps_without_changing_review_outcome(store, tmp_path, m
     assert nodes["r0.counterexample"]["detail"]["confirmed"] is True
     assert nodes["r1.patcher"]["parents"] == [{"node_id": "r0.decision", "branch": "issue_found"}]
     assert "+greeting = 'hello'" in nodes["r1.patcher"]["detail"]["patch_diff"]
+    assert nodes["r1.patcher"]["detail"]["final_answer"] == "Updated the greeting."
+    assert nodes["r1.reviewer"]["detail"]["final_answer"] == "The greeting matches the requirement."
+    assert "still considering" not in json.dumps(graph)
     assert nodes["r1.gate.tests"]["duration_ms"] is not None
     assert nodes["final.gate.linter"]["status"] == "succeeded"
     assert nodes["publish"]["detail"]["review_state"] == "APPROVE"
