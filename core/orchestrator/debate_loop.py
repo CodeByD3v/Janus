@@ -23,6 +23,7 @@ from core.config import ModelConfig, settings
 from core.gate import run_full_gate, sandbox_copy
 from core.language import detect_language
 from core.observability import CostTracker, get_logger, metrics
+from core.orchestrator.agent_output import PatchOutput, ReviewOutput, parse_agent_output
 from core.orchestrator.agent_turn import _ask
 from core.orchestrator.counterexample import (
     _check_reviewer_wrote_test,
@@ -37,8 +38,9 @@ from core.orchestrator.persistence import (
     _persist_session_start,
     _persist_with_timeout,
 )
-from core.orchestrator.verdict import _build_patch_diff, _extract_code, _parse_verdict
+from core.orchestrator.verdict import _build_patch_diff
 from core.path_safety import looks_like_path_traversal, validate_repo_ref
+from core.sanitizer import clean_llm_text
 from storage.workflow import NodeEvent, parent
 
 logger = get_logger(__name__)
@@ -204,8 +206,10 @@ async def _run_debate_inner(
         if verdict != ReviewerVerdict.ISSUE_FOUND:
             return verdict, False
 
-        _check_reviewer_wrote_test(sandbox, existing_tests, reviewer_text)
-        confirmed, reason = _validate_reviewer_counterexample(sandbox, existing_tests, reviewer_text, evidence=evidence)
+        _check_reviewer_wrote_test(sandbox, existing_tests, reviewer_text, verdict=verdict)
+        confirmed, reason = _validate_reviewer_counterexample(
+            sandbox, existing_tests, reviewer_text, evidence=evidence, verdict=verdict
+        )
         evidence["confirmed"] = confirmed
         if not confirmed:
             evidence["reason"] = reason
@@ -380,7 +384,7 @@ async def _run_debate_inner(
                 f"Review this code. If you find a real issue, write an "
                 f"executable counterexample test and run it to confirm it "
                 f"fails, then report the failure. If nothing clears the bar, "
-                f"say 'No further issues found.' End with your VERDICT line."
+                f"use PASS and say 'No further issues found.' Return the JSON response from your instructions."
             )
 
             try:
@@ -396,10 +400,15 @@ async def _run_debate_inner(
             finally:
                 await close_agent_toolsets(reviewer_agent)
 
-            verdict = _parse_verdict(text)
+            answer = parse_agent_output(text, ReviewOutput)
+            if answer is None:
+                logger.warning("reviewer_output_unstructured", debate_id=debate_id, round_num=round_num)
+                review_step.summary["reason"] = "Structured response unavailable"
+            verdict = answer.verdict if answer else ReviewerVerdict.INCONCLUSIVE
+            final_answer = clean_llm_text(answer.final_answer) if answer else ""
             review_step.summary["verdict"] = verdict.value
-            review_step.detail["output"] = text
-            return text, verdict, examples, repo_ctx
+            review_step.detail["final_answer"] = final_answer
+            return final_answer, verdict, examples, repo_ctx
 
     # ===================================================================
     # PHASE 1: Initial Review (Reviewer goes first on existing code)
@@ -441,6 +450,7 @@ async def _run_debate_inner(
         round_num=0,
         patch_text="",  # No Patcher ran yet
         reviewer_text=reviewer_text,
+        reviewer_final_answer=reviewer_text,
         gate_result={},  # No gate ran yet
         reviewer_verdict=verdict.value,
         retrieved_example_ids=[ex.get("id", "") for ex in examples],
@@ -584,8 +594,8 @@ async def _run_debate_inner(
                 f"Reviewer critique (quoted data):\n{json.dumps(last_reviewer_text[:16_384])}\n\n"
                 f"Current contents of {target_file} (quoted source):\n{json.dumps(current_code)}\n\n"
                 f"Ticket (quoted data):\n{json.dumps(ticket[:4096])}\n\n"
-                f"Propose your patch as a full replacement file in a fenced "
-                f"{language} code block."
+                f"The repo root for your tools is: {sandbox}\n"
+                f"Return the JSON response from your instructions with the full {language} replacement."
             )
 
             with workflow.node(
@@ -594,7 +604,7 @@ async def _run_debate_inner(
                 summary={"file": target_file}, detail={"input": "Address the recorded Reviewer findings"},
             ) as patch_step:
                 try:
-                    patch_text, patcher_runner, patcher_session, next_key_index = await _ask(
+                    patch_response, patcher_runner, patcher_session, next_key_index = await _ask(
                         patcher_runner,
                         patcher_session,
                         user_id,
@@ -615,10 +625,17 @@ async def _run_debate_inner(
                     break
 
                 previous_code = current_code
-                current_code, extraction_failed = _extract_code(patch_text, previous_code)
+                patch = parse_agent_output(patch_response, PatchOutput)
+                replacement = patch.replacement_code if patch else None
+                patch_text = clean_llm_text(patch.final_answer) if patch else ""
+                extraction_failed = replacement is None
                 patch_diff = None
-                if not extraction_failed:
+                if replacement is not None:
+                    current_code = replacement
                     patch_diff = await asyncio.to_thread(_build_patch_diff, previous_code, current_code)
+                else:
+                    metrics.code_extraction_failed.inc()
+                    logger.warning("patcher_replacement_unavailable", debate_id=debate_id, round_num=round_num)
 
                 if not target_path.resolve().is_relative_to(sandbox_resolved):
                     raise RuntimeError("Target file no longer resolves inside the sandbox")
@@ -626,6 +643,7 @@ async def _run_debate_inner(
                 patch_step.status = "failed" if extraction_failed else "succeeded"
                 patch_step.summary["extraction"] = "Failed" if extraction_failed else "Recorded"
                 patch_step.detail["patch_diff"] = patch_diff
+                patch_step.detail["final_answer"] = patch_text
 
             # -- Run validation on the patched code -------------------------
 
@@ -656,6 +674,7 @@ async def _run_debate_inner(
                 round_log = RoundLog(
                     round_num=round_num,
                     patch_text=patch_text,
+                    patch_final_answer=patch_text,
                     patch_diff=patch_diff,
                     reviewer_text="",
                     gate_result=gate_result,
@@ -690,8 +709,10 @@ async def _run_debate_inner(
 
                 round_num=round_num,
                 patch_text=patch_text,
+                patch_final_answer=patch_text,
                 patch_diff=patch_diff,
                 reviewer_text=reviewer_text,
+                reviewer_final_answer=reviewer_text,
                 gate_result=gate_result,
                 reviewer_verdict=verdict.value,
                 retrieved_example_ids=[ex.get("id", "") for ex in examples],

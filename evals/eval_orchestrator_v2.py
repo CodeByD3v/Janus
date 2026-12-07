@@ -27,6 +27,30 @@ from core.orchestrator import (
     _validate_reviewer_counterexample,
     debate_loop,
 )
+from core.orchestrator.agent_output import PatchOutput, ReviewOutput, parse_agent_output
+
+
+def test_agent_response_fields_keep_code_and_public_answer_separate():
+    output = parse_agent_output(
+        'Wait, I am considering the edit.\n```json\n'
+        '{"replacement_code":"value = 2\\n","final_answer":"Updated the default."}\n```',
+        PatchOutput,
+    )
+    assert output is not None
+    assert output.replacement_code == "value = 2\n"
+    assert output.final_answer == "Updated the default."
+
+
+@pytest.mark.parametrize("response", [
+    "Wait, I am reviewing. VERDICT: PASS",
+    '{"verdict":"PASS","verdict":"ISSUE_FOUND","final_answer":"Review."}',
+    '{"verdict":"PASS","final_answer":"Review.","reasoning":"Draft notes"}',
+    '```json\n{"verdict":"PASS","final_answer":"Draft."}\n```\nI am still reviewing.',
+    '```json\n{"verdict":"PASS","final_answer":"Draft."}\n```\n'
+    '```json\n{"verdict":"ISSUE_FOUND","final_answer":"Final."}\n```',
+])
+def test_ambiguous_or_unstructured_review_is_rejected(response):
+    assert parse_agent_output(response, ReviewOutput) is None
 
 # ---------------------------------------------------------------------------
 # ReviewerVerdict Enum
@@ -329,7 +353,11 @@ def test_validate_reviewer_counterexample_does_not_require_evidence_for_pass(tmp
     assert reason == "not_required"
 
 
-def test_unsupported_issue_requires_human_review_before_building_patcher(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("output", "skipped", "answer"), [
+    ('{"verdict":"ISSUE_FOUND","final_answer":"A concrete finding."}', True, "A concrete finding."),
+    ("Wait, I am still reviewing. VERDICT: PASS", False, ""),
+])
+def test_unverified_review_requires_human_review_before_building_patcher(tmp_path, monkeypatch, output, skipped, answer):
     import core.repo_context
     import core.retrieval
 
@@ -340,7 +368,7 @@ def test_unsupported_issue_requires_human_review_before_building_patcher(tmp_pat
     monkeypatch.setattr(debate_loop, "InMemoryRunner", lambda **kwargs: SimpleNamespace(
         session_service=SimpleNamespace(create_session=AsyncMock())
     ))
-    monkeypatch.setattr(debate_loop, "_ask", AsyncMock(return_value=("VERDICT: ISSUE_FOUND", None, None, None)))
+    monkeypatch.setattr(debate_loop, "_ask", AsyncMock(return_value=(output, None, None, None)))
     monkeypatch.setattr(debate_loop, "close_agent_toolsets", AsyncMock())
     monkeypatch.setattr(debate_loop, "_persist_with_timeout", AsyncMock(return_value=True))
     patcher = Mock()
@@ -352,7 +380,8 @@ def test_unsupported_issue_requires_human_review_before_building_patcher(tmp_pat
     assert result.reviewer_verdict == ReviewerVerdict.INCONCLUSIVE.value
     assert result.needs_human_review is True
     assert result.merged is False
-    assert result.rounds[0].reviewer_skipped_counterexample is True
+    assert result.rounds[0].reviewer_skipped_counterexample is skipped
+    assert result.rounds[0].reviewer_final_answer == answer
     patcher.assert_not_called()
 
 

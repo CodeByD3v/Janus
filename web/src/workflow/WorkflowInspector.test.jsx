@@ -2,9 +2,24 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import sample from '../fixtures/two_round_debate.json';
+import { displayNode } from './graphTransport';
 import WorkflowInspector from './WorkflowInspector';
 
 afterEach(cleanup);
+
+it('shows only the final answer in the Reviewer inspector and its raw view', () => {
+  const event = displayNode({
+    kind: 'reviewer', node_id: 'r0.reviewer', status: 'succeeded',
+    detail: { final_answer: 'The case is covered.', output: 'Wait, I am still reviewing.' },
+  }, true);
+  const props = { event, status: event.status, debate: {}, onClose: vi.fn() };
+  const { rerender } = render(<WorkflowInspector {...props} />);
+  expect(screen.getByText('The case is covered.')).toBeTruthy();
+  expect(screen.queryByText(/still reviewing/)).toBeNull();
+  rerender(<WorkflowInspector {...props} raw />);
+  expect(screen.getByText(/The case is covered/)).toBeTruthy();
+  expect(screen.queryByText(/still reviewing/)).toBeNull();
+});
 
 it('renders actual changes in the patcher inspector', () => {
   const event = sample.find((node) => node.node_id === 'r2.patcher' && node.finished_at);

@@ -259,11 +259,15 @@ def list_admin_debates(
 
 
 def _build_round_response(round_: Round) -> RoundResponse:
+    patch_answer = None if round_.patch_final_answer is None else clean_llm_text(round_.patch_final_answer)
+    review_answer = None if round_.reviewer_final_answer is None else clean_llm_text(round_.reviewer_final_answer)
     return RoundResponse(
         round_num=round_.round_num,
-        patch_text=clean_llm_text(round_.patch_text),
+        patch_text=patch_answer or "",
         patch_diff=round_.patch_diff,
-        reviewer_text=clean_llm_text(round_.reviewer_text),
+        reviewer_text=review_answer or "",
+        patch_final_answer=patch_answer,
+        reviewer_final_answer=review_answer,
         gate_result=sanitize_dict(round_.gate_result),
         retrieved_example_ids=round_.retrieved_example_ids,
         repo_context_signals=round_.repo_context_signals,

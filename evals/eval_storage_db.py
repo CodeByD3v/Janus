@@ -212,6 +212,8 @@ def test_concurrent_sqlite_bootstrap_upgrades_legacy_rounds(
             db.add(Round(session_id="legacy", round_num=1, reviewer_text="Original review"))
         missing = (
             "patch_diff",
+            "patch_final_answer",
+            "reviewer_final_answer",
             "reviewer_verdict",
             "repo_context_signals_json",
             "stop_reason",
@@ -232,6 +234,8 @@ def test_concurrent_sqlite_bootstrap_upgrades_legacy_rounds(
             legacy_round = db.query(Round).filter_by(session_id="legacy").one()
             assert legacy_round.reviewer_text == "Original review"
             assert legacy_round.patch_diff is None
+            assert legacy_round.patch_final_answer is None
+            assert legacy_round.reviewer_final_answer is None
             assert legacy_round.code_extraction_failed is False
             assert legacy_round.reviewer_skipped_counterexample is False
     finally:

@@ -56,7 +56,10 @@ export function KeyValues({ values }) {
 }
 
 export function NodePreview({ event, side }) {
-  const content = event.detail?.[side] ?? event.summary?.[side];
+  const agent = ['reviewer', 'patcher'].includes(event.kind);
+  const content = agent && side === 'output'
+    ? event.detail?.final_answer
+    : event.detail?.[side] ?? event.summary?.[side];
   return content == null || content === ''
     ? <p className="wf-empty">No {side} recorded.</p>
     : <pre className="wf-pre">{formatNodeValue(content)}</pre>;

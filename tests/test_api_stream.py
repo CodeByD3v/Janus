@@ -58,6 +58,7 @@ def test_sse_stream_generator_emits_in_order():
                         round_num=1,
                         patch_text="def fix1(): pass",
                         reviewer_text="Issue found in fix1",
+                        patch_final_answer="Proposed fix1",
                         reviewer_verdict="ISSUE_FOUND",
                     )
                 )
@@ -69,6 +70,7 @@ def test_sse_stream_generator_emits_in_order():
                         round_num=2,
                         patch_text="def fix2(): pass",
                         reviewer_text="Looks good",
+                        patch_final_answer="Proposed fix2",
                         reviewer_verdict="PASS",
                     )
                 )
@@ -150,6 +152,7 @@ def test_debate_read_surfaces_enforce_ownership_and_redact(owner):
                 round_num=1,
                 patch_text=secret_text,
                 reviewer_text="PASS",
+                patch_final_answer=secret_text,
             )
         )
 
@@ -285,8 +288,11 @@ def test_round_rest_and_stream_share_clean_text_and_persisted_diff():
     assert not failed and extracted == after
     diff = _build_patch_diff(before, extracted)
     _persist_round(debate_id, RoundLog(
-        round_num=1, patch_text=f"Updated.\n{trace}\n{windows_path}",
-        reviewer_text=f"PASS\n```json\n{trace}\n```\nChecked {linux_path}",
+        round_num=1,
+        patch_text="Wait, I am the Patcher. This is an internal draft.",
+        reviewer_text="I am considering an alternative verdict.",
+        patch_final_answer=f"Updated.\n{trace}\n{windows_path}",
+        reviewer_final_answer=f"PASS\n```json\n{trace}\n```\nChecked {linux_path}",
         gate_result={}, patch_diff=diff,
     ))
     _persist_session_end(debate_id, True, {}, None, None)
@@ -300,11 +306,13 @@ def test_round_rest_and_stream_share_clean_text_and_persisted_diff():
     event = stream.text.split("\n\n", 1)[0]
     assert event.startswith("event: round\ndata: ")
     assert round_data == json.loads(event.split("data: ", 1)[1])
-    assert round_data["patch_text"] == "Updated.\n\n[sandbox path redacted]"
-    assert round_data["reviewer_text"] == "PASS\n\nChecked [sandbox path redacted]"
+    assert round_data["patch_final_answer"] == round_data["patch_text"] == "Updated.\n\n[sandbox path redacted]"
+    assert round_data["reviewer_final_answer"] == round_data["reviewer_text"] == "PASS\n\nChecked [sandbox path redacted]"
     assert "-return 1\n+return 2" in round_data["patch_diff"]
     for response in (detail, stream):
         assert "run_candidate_test" not in response.text
         assert "adv_review_sandbox_fixture" not in response.text
         assert "LENOVO" not in response.text
+        assert "internal draft" not in response.text
+        assert "alternative verdict" not in response.text
         assert "secret-fixture" not in response.text

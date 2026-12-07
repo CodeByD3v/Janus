@@ -154,6 +154,8 @@ def _persist_round(
             patch_text=round_log.patch_text,
             patch_diff=round_log.patch_diff,
             reviewer_text=round_log.reviewer_text,
+            patch_final_answer=round_log.patch_final_answer,
+            reviewer_final_answer=round_log.reviewer_final_answer,
             gate_result_json=json.dumps(round_log.gate_result),
             retrieved_example_ids_json=json.dumps(round_log.retrieved_example_ids),
             repo_context_signals_json=json.dumps(round_log.repo_context_signals),

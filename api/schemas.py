@@ -189,6 +189,8 @@ class RoundResponse(BaseModel):
     patch_text: str = ""
     patch_diff: str | None = None
     reviewer_text: str = ""
+    patch_final_answer: str | None = None
+    reviewer_final_answer: str | None = None
     gate_result: dict[str, Any] | None = None
     retrieved_example_ids: list[str] = Field(default_factory=list)
     repo_context_signals: dict[str, Any] = Field(default_factory=dict)

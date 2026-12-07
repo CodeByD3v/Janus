@@ -18,7 +18,7 @@ def print_debate_summary(result: DebateResult) -> None:
         else:
             print(f"\n--- Round {r.round_num} ---")
             print(f"Verdict: {r.reviewer_verdict}")
-        print("Reviewer:", r.reviewer_text[:400])
+        print("Reviewer:", (r.reviewer_final_answer or "")[:400])
         if r.gate_result and r.gate_result.get("passed") is not None:
             print("Gate at this round:", "PASS" if r.gate_result["passed"] else "FAIL")
         if r.code_extraction_failed:

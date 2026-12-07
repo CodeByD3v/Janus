@@ -301,6 +301,12 @@ merge results. The dashboard opens a snapshot and resumes the event stream from
 its last sequence. Completed runs replay recorded transitions and timings.
 Older debates display **Reconstructed from summary** using their saved rounds.
 
+The Reviewer and Patcher submit a validated JSON response with a dedicated
+`final_answer` field for the dashboard and notifications. The Reviewer verdict
+and replacement source have separate fields. Older rounds and graph events
+retain their recorded verdicts, diffs, and checks. Model prose from before the
+structured format is kept out of the public views.
+
 - `GET /debates/{id}/graph` returns the latest version of each node and `last_seq`.
 - `GET /debates/{id}/events?after_seq=N` replays newer events and follows live updates.
   Clients can resume using `Last-Event-ID`.

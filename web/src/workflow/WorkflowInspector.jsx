@@ -18,7 +18,7 @@ export default function WorkflowInspector({ event, status, debate, raw, onClose,
   useEffect(() => { closeButton.current?.focus(); }, []);
   useEffect(() => () => detailRequest.current?.abort(), []);
 
-  const displayed = recorded?.seq === event.seq ? recorded : event;
+  const displayed = recorded && recorded.seq === event.seq ? recorded : event;
   const { detail = {} } = displayed;
   const checks = detail.checks || detail.gate_result?.checks || [];
   const gate = checks.length ? { checks, passed: detail.gate_result?.passed ?? checks.every((check) => check.passed) } : null;
@@ -82,7 +82,7 @@ export default function WorkflowInspector({ event, status, debate, raw, onClose,
                 <div className="wf-segment" aria-label="Inspector input or output">
                   {['input', 'output'].map((value) => <button key={value} aria-pressed={side === value} onClick={() => setSide(value)}>{humanize(value)}</button>)}
                 </div>
-                {(side !== 'output' || event.kind !== 'patcher' || detail.output) && (
+                {(side !== 'output' || event.kind !== 'patcher' || detail.final_answer) && (
                   <NodePreview event={displayed} side={side} />
                 )}
                 {event.kind === 'counterexample' && side === 'output' && (

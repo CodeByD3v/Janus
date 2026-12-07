@@ -90,7 +90,10 @@ export function displayNode(event, isAdmin) {
       .replace(/(?<![\w/])[A-Za-z]:[\\/]+[^\s"']*|\/(?:[^\s"']*\/)*adv_review_sandbox[^\s"']*/g, '[sandbox path redacted]');
   }
   const { seq, node_id, label, kind, round, status, parents, started_at, finished_at, duration_ms, occurred_at, server_time, summary, detail } = event;
-  return { seq, node_id, label: clean(label), kind, round, status, parents, started_at, finished_at, duration_ms, occurred_at, server_time, summary: clean(summary), detail: clean(detail) };
+  const displayedDetail = ['reviewer', 'patcher'].includes(kind)
+    ? Object.fromEntries(Object.entries(detail || {}).filter(([key]) => ['input', 'final_answer', 'patch_diff', 'example_ids', 'truncated'].includes(key)))
+    : detail;
+  return { seq, node_id, label: clean(label), kind, round, status, parents, started_at, finished_at, duration_ms, occurred_at, server_time, summary: clean(summary), detail: clean(displayedDetail) };
 }
 
 export function pause(milliseconds, signal) {

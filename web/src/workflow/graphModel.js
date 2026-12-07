@@ -120,10 +120,10 @@ export function reconstructDebate(debate) {
     const number = round.round_num;
     const id = `r${number}`;
     const checks = summarizeGate(round.gate_result);
-    if (number > 0 && (round.patch_text || round.patch_diff != null || round.code_extraction_failed)) {
+    if (number > 0) {
       add(`${id}.patcher`, 'patcher', 'Patcher', number, parent(previous, verdict), round.code_extraction_failed ? 'failed' : 'succeeded',
         { file: debate.target_file, extraction: round.code_extraction_failed ? 'Failed' : 'Recorded' },
-        { patch_diff: round.patch_diff });
+        { patch_diff: round.patch_diff, final_answer: round.patch_final_answer });
       previous = `${id}.patcher`;
     }
     if (checks.length) {
@@ -144,9 +144,9 @@ export function reconstructDebate(debate) {
       previous = `${id}.context`;
     }
     verdict = round.reviewer_verdict?.toLowerCase();
-    if (round.reviewer_text || (verdict && round.stop_reason !== 'reviewer_error')) {
+    if (round.reviewer_final_answer || (verdict && round.stop_reason !== 'reviewer_error')) {
       add(`${id}.reviewer`, 'reviewer', 'Reviewer', number, parent(previous), 'succeeded',
-        { verdict: humanize(verdict) }, { output: round.reviewer_text });
+        { verdict: humanize(verdict) }, { final_answer: round.reviewer_final_answer });
       previous = `${id}.reviewer`;
     }
     if (round.reviewer_skipped_counterexample) {
