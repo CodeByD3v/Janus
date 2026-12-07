@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -54,6 +55,16 @@ class GithubInstallation(Base):
     account_type: str = Column(String(32), nullable=False)  # type: ignore[assignment]  # 'User' or 'Organization'
     tenant_id: str | None = Column(String(128), nullable=True)  # type: ignore[assignment]
     created_at: datetime = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC))  # type: ignore[assignment]
+
+
+class GithubWebhookDelivery(Base):
+    """Committed in the same transaction as the delivery's side effect."""
+
+    __tablename__ = "github_webhook_deliveries"
+    payload_digest: str = Column(String(64), primary_key=True)  # type: ignore[assignment]
+    delivery_id: str | None = Column(String(128), unique=True)  # type: ignore[assignment]
+    debate_id: str | None = Column(String(36), index=True)  # type: ignore[assignment]
+    auto_merge_allowed: bool = Column(Boolean, nullable=False, default=False)  # type: ignore[assignment]
 
 
 class DebateSession(Base):
@@ -169,6 +180,31 @@ class DebateSession(Base):
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
+
+
+class DebateEvent(Base):
+    """Append-only updates to a node in a debate's workflow."""
+
+    __tablename__ = "debate_events"
+    __table_args__ = (
+        Index("ix_debate_events_session_id_seq", "session_id", "id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: int = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)  # type: ignore[assignment]
+    session_id: str = Column(String(36), ForeignKey("debate_sessions.id", ondelete="CASCADE"), nullable=False)  # type: ignore[assignment]
+    node_id: str = Column(String(128), nullable=False)  # type: ignore[assignment]
+    kind: str = Column(String(32), nullable=False)  # type: ignore[assignment]
+    status: str = Column(String(24), nullable=False)  # type: ignore[assignment]
+    round_num: int | None = Column(Integer)  # type: ignore[assignment]
+    label: str = Column(String(128), nullable=False)  # type: ignore[assignment]
+    parents_json: str = Column(Text, nullable=False)  # type: ignore[assignment]
+    started_at: datetime | None = Column(DateTime(timezone=True))  # type: ignore[assignment]
+    finished_at: datetime | None = Column(DateTime(timezone=True))  # type: ignore[assignment]
+    duration_ms: int | None = Column(Integer)  # type: ignore[assignment]
+    summary_json: str = Column(Text, nullable=False)  # type: ignore[assignment]
+    detail_json: str = Column(Text, nullable=False)  # type: ignore[assignment]
+    created_at: datetime = Column(DateTime(timezone=True), nullable=False)  # type: ignore[assignment]
 
 
 class Round(Base):

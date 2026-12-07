@@ -25,6 +25,8 @@ from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.sanitizer import sanitize_dict
+
 # ---------------------------------------------------------------------------
 # Structured JSON Logger
 # ---------------------------------------------------------------------------
@@ -46,7 +48,7 @@ class StructuredFormatter(logging.Formatter):
             log_entry.update(record._extra)  # type: ignore[attr-defined]
         if record.exc_info and record.exc_info[1]:
             log_entry["exception"] = self.formatException(record.exc_info)
-        return json.dumps(log_entry, default=str)
+        return json.dumps(sanitize_dict(log_entry), default=str)
 
 
 class StructuredLogger(logging.LoggerAdapter):
@@ -193,6 +195,9 @@ class MetricsRegistry:
             "acr_debates_rejected_total", "Total debates where patch was rejected"
         )
     )
+    debate_events_dropped: Counter = field(
+        default_factory=lambda: Counter("acr_debate_events_dropped_total", "Workflow events dropped before persistence")
+    )
 
     # Rounds
     rounds_total: Counter = field(
@@ -224,6 +229,14 @@ class MetricsRegistry:
     circuit_breaker_state: str = "closed"
 
     # Reviewer behavior
+    retrieval_latency: Histogram = field(
+        default_factory=lambda: Histogram("acr_retrieval_seconds", "Behavioral retrieval latency")
+    )
+    retrieval_failures: LabeledCounter = field(
+        default_factory=lambda: LabeledCounter(
+            "acr_retrieval_failures_total", "Behavioral retrieval failures", "operation"
+        )
+    )
     reviewer_skipped_counterexample: Counter = field(
         default_factory=lambda: Counter(
             "acr_reviewer_skipped_counterexample_total",

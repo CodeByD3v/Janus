@@ -79,7 +79,7 @@ def looks_like_path_traversal(target_file: str) -> bool:
     is_relative_to() check in orchestrator.py, which is the authoritative
     check once the actual sandbox path is known.
     """
-    if not target_file or not target_file.strip():
+    if not target_file or not target_file.strip() or "\x00" in target_file:
         return True
 
     normalized = target_file.replace("\\", "/")
@@ -89,7 +89,7 @@ def looks_like_path_traversal(target_file: str) -> bool:
     if (
         normalized.startswith("/")
         or normalized.startswith("//")
-        or re.match(r"^[A-Za-z]:/", normalized) is not None
+        or re.match(r"^[A-Za-z]:", normalized) is not None
         or Path(target_file).is_absolute()
     ):
         return True

@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import threading
 import time
@@ -54,19 +55,22 @@ class KeyStore:
 
     def __init__(self) -> None:
         self._keys: dict[str, _KeyMetadata] = {}  # hash -> metadata
+        self._conflicts: set[str] = set()
         self._lock = threading.Lock()
 
     def register_key(self, raw_key: str, tenant_id: str, role: str = "tenant") -> None:
         """Register a raw API key, storing only its hash and role."""
-        if not raw_key or role not in {"tenant", "admin"}:
+        if not raw_key or not tenant_id or role not in {"tenant", "admin"}:
             return
         key_hash = self._hash_key(raw_key)
         with self._lock:
+            if key_hash in self._conflicts:
+                return
             existing = self._keys.get(key_hash)
-            if existing is not None and existing.role != role:
-                # A credential must never straddle privilege domains. Remove
-                # the collision rather than silently granting either role.
+            if existing is not None and existing != _KeyMetadata(tenant_id, role):
+                # A credential must belong to a single principal.
                 self._keys.pop(key_hash, None)
+                self._conflicts.add(key_hash)
                 logger.error("api_key_role_conflict")
                 return
             self._keys[key_hash] = _KeyMetadata(tenant_id=tenant_id, role=role)
@@ -87,9 +91,15 @@ class KeyStore:
         return metadata.tenant_id
 
     def _metadata_for(self, raw_key: str) -> _KeyMetadata | None:
+        if len(raw_key) > 1024:
+            return None
         key_hash = self._hash_key(raw_key)
+        matched = None
         with self._lock:
-            return self._keys.get(key_hash)
+            for stored_hash, metadata in self._keys.items():
+                if hmac.compare_digest(stored_hash, key_hash):
+                    matched = metadata
+        return matched
 
     @staticmethod
     def _hash_key(raw_key: str) -> str:
@@ -114,7 +124,7 @@ class KeyStore:
                     logger.warning("invalid_api_key_entry", entry="***")
                     continue
                 key, tenant = pair.split(":", 1)
-                self.register_key(key.strip(), tenant.strip(), role="tenant")
+                self._register_configured_key(key.strip(), tenant.strip(), role="tenant")
 
         admin_raw = settings.ADMIN_API_KEYS
         for pair in admin_raw.split(","):
@@ -125,7 +135,13 @@ class KeyStore:
                 logger.warning("invalid_admin_api_key_entry", entry="***")
                 continue
             key, operator = pair.split(":", 1)
-            self.register_key(key.strip(), operator.strip(), role="admin")
+            self._register_configured_key(key.strip(), operator.strip(), role="admin")
+
+    def _register_configured_key(self, key: str, principal: str, role: str) -> None:
+        if not settings.API_KEY_MIN_LENGTH <= len(key) <= 1024:
+            logger.error("configured_api_key_length_invalid", role=role)
+            return
+        self.register_key(key, principal, role)
 
 
 # Global key store — loaded once at startup
@@ -146,8 +162,8 @@ class TokenBucket:
         self._last_refill: float = time.monotonic()
         self._lock = threading.Lock()
 
-    def consume(self) -> bool:
-        """Try to consume one token. Returns True if allowed, False if rate limited."""
+    def consume(self, cost: int = 1) -> bool:
+        """Consume the request's token cost if the bucket has capacity."""
         with self._lock:
             now = time.monotonic()
             elapsed = now - self._last_refill
@@ -157,8 +173,8 @@ class TokenBucket:
                 self._tokens + (elapsed / self.refill_period) * self.max_tokens,
             )
             self._last_refill = now
-            if self._tokens >= 1.0:
-                self._tokens -= 1.0
+            if self._tokens >= cost:
+                self._tokens -= cost
                 return True
             return False
 
@@ -178,17 +194,18 @@ class RateLimiter:
     ) -> None:
         self.max_requests = max_requests or settings.RATE_LIMIT_REQUESTS
         self.window_seconds = window_seconds or settings.RATE_LIMIT_WINDOW_SECONDS
-        self._buckets: dict[str, TokenBucket] = {}
+        self._buckets: dict[str | tuple[str, str], TokenBucket] = {}
         self._lock = threading.Lock()
 
-    def check(self, key: str) -> bool:
+    def check(self, key: str | tuple[str, str], *, cost: int = 1) -> bool:
         """Check if a request from this key is allowed."""
         with self._lock:
             if key not in self._buckets:
                 self._buckets[key] = TokenBucket(
                     self.max_requests, float(self.window_seconds)
                 )
-            return self._buckets[key].consume()
+            bucket = self._buckets[key]
+            return bucket.consume(min(cost, bucket.max_tokens))
 
 
 # Global rate limiter
@@ -217,7 +234,9 @@ async def require_api_key(
         logger.warning("auth_invalid_key", path=request.url.path)
         raise HTTPException(status_code=401, detail="Invalid API key")
 
-    if not rate_limiter.check(tenant_id):
+    is_write = request.method == "POST"
+    bucket = ("write", tenant_id) if is_write else tenant_id
+    if not rate_limiter.check(bucket, cost=5 if is_write else 1):
         logger.warning("rate_limited", tenant_id=tenant_id, path=request.url.path)
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
@@ -238,7 +257,7 @@ async def require_admin_api_key(
         logger.warning("admin_auth_forbidden", path=request.url.path)
         raise HTTPException(status_code=403, detail="Admin authorization required")
 
-    if not rate_limiter.check(f"admin:{operator_id}"):
+    if not rate_limiter.check(("admin", operator_id)):
         logger.warning("admin_rate_limited", path=request.url.path)
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
 

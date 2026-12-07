@@ -7,7 +7,7 @@ Usage:
 Each line in the JSONL file must be a valid JSON object conforming to
 ``retrieval_pipeline.schema.RealCatchExample``.  Malformed records are
 logged and skipped; valid records are upserted into the ChromaDB
-persistent collection (safe to run while the service is live).
+persistent collection. Use a Chroma server for ingestion alongside live workers.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.config import settings
 from core.observability import get_logger
+from core.retrieval import open_chroma_client
 from retrieval_pipeline.schema import RealCatchExample, validate_record
 
 logger = get_logger(__name__)
@@ -53,6 +54,7 @@ def ingest_file(
     chroma_persist_dir: str | None = None,
     collection_name: str | None = None,
     embedding_model_name: str | None = None,
+    collection: chromadb.Collection | None = None,
 ) -> tuple[int, int]:
     """Ingest a JSONL file of examples into ChromaDB.
 
@@ -94,7 +96,7 @@ def ingest_file(
                 logger.warning(
                     "ingest_record_rejected",
                     line=line_no,
-                    error=str(exc),
+                    error_type=type(exc).__name__,
                 )
 
     if not valid_records:
@@ -108,8 +110,9 @@ def ingest_file(
     embeddings: list[list[float]] = [emb.tolist() for emb in embeddings_array]
 
     # --- Upsert into ChromaDB ---
-    client = chromadb.PersistentClient(path=chroma_dir)
-    collection = client.get_or_create_collection(name=col_name)
+    if collection is None:
+        client = open_chroma_client(chroma_dir, settings.CHROMA_SERVER_URL)
+        collection = client.get_or_create_collection(name=col_name)
 
     ids = [r.id for r in valid_records]
     metadatas = [_record_metadata(r) for r in valid_records]

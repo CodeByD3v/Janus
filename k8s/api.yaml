@@ -65,6 +65,12 @@ spec:
                   name: janus-runtime-secrets
                   key: ADMIN_API_KEYS
                   optional: true
+            - name: METRICS_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: janus-runtime-secrets
+                  key: METRICS_BEARER_TOKEN
+                  optional: true
             - name: GITHUB_WEBHOOK_SECRET
               valueFrom:
                 secretKeyRef:
@@ -88,6 +94,12 @@ spec:
                 secretKeyRef:
                   name: janus-runtime-secrets
                   key: BYOK_ENCRYPTION_KEY
+                  optional: true
+            - name: BYOK_PREVIOUS_ENCRYPTION_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: janus-runtime-secrets
+                  key: BYOK_PREVIOUS_ENCRYPTION_KEYS
                   optional: true
           volumeMounts:
             - name: repo-cache

@@ -39,7 +39,7 @@ from api.app import app
 from api.auth import KeyStore, key_store, rate_limiter
 from core.config import settings
 from storage.db import get_session, run_migrations
-from storage.models import DebateSession
+from storage.models import DebateSession, GithubInstallation
 
 # Since settings may have already been instantiated by another test module
 # importing core.config (which reads from .env), we must manually update
@@ -123,6 +123,7 @@ class TestAuth:
         store = KeyStore()
         store.register_key("same-secret", "tenant-a", role="tenant")
         store.register_key("same-secret", "operator-a", role="admin")
+        store.register_key("same-secret", "operator-a", role="admin")
         assert store.validate_key("same-secret") is None
         assert store.validate_admin_key("same-secret") is None
 
@@ -135,8 +136,8 @@ class TestAuth:
 
         # Override the rate limiter for this tenant with a tiny bucket
         from api.auth import TokenBucket
-        rate_limiter._buckets[limited_tenant] = TokenBucket(
-            max_tokens=2, refill_period=3600.0
+        rate_limiter._buckets[("write", limited_tenant)] = TokenBucket(
+            max_tokens=10, refill_period=3600.0
         )
 
         headers = {"X-API-Key": limited_key}
@@ -155,6 +156,7 @@ class TestAuth:
         # Third should be rate limited
         resp3 = client.post("/debates", json=body, headers=headers)
         assert resp3.status_code == 429
+        assert client.get("/debates", headers=headers).status_code == 200
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +352,21 @@ class TestInfraEndpoints:
         assert result["completed_debates"] == result["merged_count"] == result["pass_verdicts"] == 1
         assert result["issue_found_verdicts"] == 0
 
-    def test_metrics_endpoint(self, client: TestClient) -> None:
-        resp = client.get("/metrics")
+    def test_metrics_endpoint(self, client: TestClient, admin_headers, auth_headers) -> None:
+        assert client.get("/metrics").status_code == 401
+        assert client.get("/metrics", headers=auth_headers).status_code == 403
+        resp = client.get("/metrics", headers=admin_headers)
         assert resp.status_code == 200
         assert "acr_debates" in resp.text
+
+
+def test_enqueue_requires_github_installation_ownership(client, auth_headers):
+    with get_session() as db:
+        db.add(GithubInstallation(installation_id=888, account_login="owner", account_type="User", tenant_id="another-tenant"))
+    response = client.post("/debates", headers=auth_headers, json={
+        "repo_ref": "demo_repo",
+        "target_file": "inventory.py",
+        "ticket": "Review inventory totals",
+        "github_installation_id": 888,
+    })
+    assert response.status_code == 403

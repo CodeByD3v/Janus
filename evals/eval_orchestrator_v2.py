@@ -4,14 +4,17 @@ evals/eval_orchestrator_v2.py — Tests for Janus 2.0 Reviewer-first debate loop
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.observability import metrics
+from core.observability import CostTracker, metrics
 from core.orchestrator import (
     VERDICT_RE,
     CircuitBreaker,
@@ -22,6 +25,7 @@ from core.orchestrator import (
     _extract_code,
     _parse_verdict,
     _validate_reviewer_counterexample,
+    debate_loop,
 )
 
 # ---------------------------------------------------------------------------
@@ -323,6 +327,33 @@ def test_validate_reviewer_counterexample_does_not_require_evidence_for_pass(tmp
 
     assert confirmed is True
     assert reason == "not_required"
+
+
+def test_unsupported_issue_requires_human_review_before_building_patcher(tmp_path, monkeypatch):
+    import core.repo_context
+    import core.retrieval
+
+    (tmp_path / "example.py").write_text("value = 1\n", encoding="utf-8")
+    monkeypatch.setattr(core.retrieval, "retrieve_examples", lambda *args, **kwargs: [])
+    monkeypatch.setattr(core.repo_context, "retrieve_repo_context", lambda *args, **kwargs: {})
+    monkeypatch.setattr(debate_loop, "build_reviewer", lambda *args, **kwargs: (None, None))
+    monkeypatch.setattr(debate_loop, "InMemoryRunner", lambda **kwargs: SimpleNamespace(
+        session_service=SimpleNamespace(create_session=AsyncMock())
+    ))
+    monkeypatch.setattr(debate_loop, "_ask", AsyncMock(return_value=("VERDICT: ISSUE_FOUND", None, None, None)))
+    monkeypatch.setattr(debate_loop, "close_agent_toolsets", AsyncMock())
+    monkeypatch.setattr(debate_loop, "_persist_with_timeout", AsyncMock(return_value=True))
+    patcher = Mock()
+    monkeypatch.setattr(debate_loop, "build_patcher", patcher)
+
+    result = asyncio.run(debate_loop._run_debate_inner(
+        str(tmp_path), "example.py", "Review the example", "test-debate", None, tmp_path, tmp_path, CostTracker()
+    ))
+    assert result.reviewer_verdict == ReviewerVerdict.INCONCLUSIVE.value
+    assert result.needs_human_review is True
+    assert result.merged is False
+    assert result.rounds[0].reviewer_skipped_counterexample is True
+    patcher.assert_not_called()
 
 
 def test_circuit_breaker_zero_cooldown_records_open_state(monkeypatch):

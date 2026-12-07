@@ -37,25 +37,18 @@ class CircuitBreaker:
 
     @property
     def state(self) -> str:
-        transitioned = False
-        elapsed = 0.0
         with self._lock:
-            if self._state == "open":
-                elapsed = time.monotonic() - self._last_failure_time
-                if elapsed >= self.cooldown_seconds:
-                    self._state = "half_open"
-                    self._probe_in_flight = False
-                    transitioned = True
-            state = self._state
+            return self._refresh_state_locked()
 
-        if transitioned:
-            logger.info(
-                "circuit_breaker_half_open",
-                elapsed=elapsed,
-                cooldown=self.cooldown_seconds,
-            )
-            metrics.circuit_breaker_state = "half_open"
-        return state
+    def _refresh_state_locked(self) -> str:
+        if self._state == "open":
+            elapsed = time.monotonic() - self._last_failure_time
+            if elapsed >= self.cooldown_seconds:
+                self._state = "half_open"
+                self._probe_in_flight = False
+                metrics.circuit_breaker_state = "half_open"
+                logger.info("circuit_breaker_half_open", elapsed=elapsed, cooldown=self.cooldown_seconds)
+        return self._state
 
     def record_success(self) -> None:
         with self._lock:
@@ -63,40 +56,33 @@ class CircuitBreaker:
             self._state = "closed"
             self._consecutive_failures = 0
             self._probe_in_flight = False
-        if previous_state != "closed":
-            logger.info("circuit_breaker_closed", previous_state=previous_state)
-        metrics.circuit_breaker_state = "closed"
+            if previous_state != "closed":
+                logger.info("circuit_breaker_closed", previous_state=previous_state)
+            metrics.circuit_breaker_state = "closed"
 
     def record_failure(self) -> None:
-        opened = False
         with self._lock:
             self._consecutive_failures += 1
             self._last_failure_time = time.monotonic()
             self._probe_in_flight = False
-            if self._consecutive_failures >= self.failure_threshold:
+            if self._state == "half_open" or self._consecutive_failures >= self.failure_threshold:
                 opened = self._state != "open"
                 self._state = "open"
-        if opened:
-            logger.warning(
-                "circuit_breaker_open",
-                consecutive_failures=self._consecutive_failures,
-                threshold=self.failure_threshold,
-            )
-            metrics.circuit_breaker_opens.inc()
-        # Do not consult the property here: with a zero cooldown it can
-        # transition immediately to half_open and misreport the just-opened
-        # breaker. The state update belongs to this transition itself.
-        if opened:
-            metrics.circuit_breaker_state = "open"
+                if opened:
+                    logger.warning(
+                        "circuit_breaker_open",
+                        consecutive_failures=self._consecutive_failures,
+                        threshold=self.failure_threshold,
+                    )
+                    metrics.circuit_breaker_opens.inc()
+                    metrics.circuit_breaker_state = "open"
 
     def allow_request(self) -> bool:
-        state = self.state
-        if state == "closed":
-            return True
-        if state != "half_open":
-            return False
         with self._lock:
-            if self._probe_in_flight:
+            state = self._refresh_state_locked()
+            if state == "closed":
+                return True
+            if state != "half_open" or self._probe_in_flight:
                 return False
             self._probe_in_flight = True
             return True

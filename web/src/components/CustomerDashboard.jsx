@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 const statusOptions = ['', 'queued', 'running', 'completed', 'error'];
 
-export default function CustomerDashboard({ apiKey, onSelectDebate }) {
+export default function CustomerDashboard({ apiKey, onSelectDebate, extraAction }) {
   const [overview, setOverview] = useState(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -38,14 +38,17 @@ export default function CustomerDashboard({ apiKey, onSelectDebate }) {
     <div className="mx-auto max-w-[1340px] px-6 py-6">
       <header className="mb-6 flex items-center justify-between gap-4">
         <h1 className="text-2xl font-bold text-gray-900">Review Operations Overview</h1>
-        <button
-          type="button"
-          onClick={() => setRefreshCount((count) => count + 1)}
-          disabled={!apiKey}
-          className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium disabled:opacity-50"
-        >
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {extraAction}
+          <button
+            type="button"
+            onClick={() => setRefreshCount((count) => count + 1)}
+            disabled={!apiKey}
+            className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium disabled:opacity-50"
+          >
+            Refresh
+          </button>
+        </div>
       </header>
       {!apiKey && <p className="text-sm text-gray-600">Enter your tenant API key in API Key Settings to view debates.</p>}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

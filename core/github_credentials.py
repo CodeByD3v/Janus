@@ -15,6 +15,7 @@ from core.config import settings
 from core.observability import get_logger
 
 logger = get_logger(__name__)
+_MAX_CACHED_INSTALLATIONS = 1024
 
 
 class SecretStore(Protocol):
@@ -120,6 +121,9 @@ class GithubInstallationTokenProvider:
             raise
 
         with self._lock:
+            self._cache = {key: entry for key, entry in self._cache.items() if entry.expires_at > now}
+            if cache_key not in self._cache and len(self._cache) >= _MAX_CACHED_INSTALLATIONS:
+                del self._cache[next(iter(self._cache))]
             self._cache[cache_key] = _CachedToken(token=token, expires_at=expires_at)
         return token
 
@@ -154,4 +158,12 @@ def github_headers(
     legacy_token: str | None = None,
 ) -> dict[str, str] | None:
     """Resolve installation-scoped headers, with legacy static-token fallback."""
+    if installation_id is not None:
+        from storage.db import github_installation_tenant
+
+        if not tenant_id or github_installation_tenant(installation_id) != tenant_id:
+            logger.warning("github_installation_access_denied", installation_id=installation_id)
+            return None
+    elif settings.GITHUB_APP_ID:
+        return None
     return _provider.headers_for(installation_id, tenant_id, legacy_token)

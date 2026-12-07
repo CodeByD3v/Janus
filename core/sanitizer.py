@@ -9,6 +9,8 @@ import re
 from typing import Any
 
 _SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
     # Google API Keys
     re.compile(r"AIzaSy[A-Za-z0-9_-]{33}"),
     # OpenAI API Keys

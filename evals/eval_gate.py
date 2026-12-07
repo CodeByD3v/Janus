@@ -330,6 +330,14 @@ def test_greet():
         assert result["passed"] is False
         assert "without parseable" in result["detail"]
 
+    def test_candidate_infrastructure_failure_is_not_absorbed_by_baseline(self) -> None:
+        result = compare_test_results(
+            {"passed": False, "failure_ids": ["tests/test_example.py::test_example"]},
+            {"passed": False, "detail": "test runner unavailable", "failure_ids": []},
+        )
+        assert result["passed"] is False
+        assert result["detail"] == "test runner unavailable"
+
 
 class TestRunSecurityScan:
     def test_passes_clean_code(self, tmp_path: Path) -> None:

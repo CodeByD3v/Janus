@@ -189,7 +189,10 @@ CI-tested path.
 ### Seed the retrieval store
 
 The store is auto-seeded on first boot from `data/real_catch_examples.seed.jsonl`.
-To add more examples:
+An embedded Chroma store permits one Janus process per directory. Stop the
+worker before ingesting into its embedded store. Set `CHROMA_SERVER_URL` to a
+shared Chroma server on a trusted network for multiple worker processes or live
+ingestion. Point the ingestion command and workers at the same server and collection.
 
 ```bash
 python -m retrieval_pipeline.ingest path/to/new_examples.jsonl
@@ -230,9 +233,13 @@ curl http://localhost:8000/healthz
 ### Metrics
 
 ```bash
-curl http://localhost:8000/metrics
+curl -H "Authorization: Bearer $METRICS_BEARER_TOKEN" http://localhost:8000/metrics
 # → Prometheus-format counters and histograms
 ```
+
+Configure `METRICS_BEARER_TOKEN` for a scraper, or use an admin `X-API-Key` for
+an authenticated request. The production Compose and Kubernetes configurations
+require API keys of at least 32 characters by default.
 
 ### Admin dashboard and cross-tenant listing
 
@@ -279,6 +286,34 @@ push round-by-round updates for in-progress debates. Completed debates replay
 their full history as a backlog of events on connection.
 
 ---
+
+#### Workflow graph
+
+Open a debate and select **Graph** for the read-only execution canvas, or
+**Timeline** for round details. **Workflow demo** on the Overview page opens
+a two-round sample with search, an inspector, and replay.
+
+![Janus workflow graph sample](assets/workflow-graph.png)
+
+Running debates record stage transitions for context retrieval, the Reviewer,
+executable evidence, the Patcher, validation checks, and GitHub publication and
+merge results. The dashboard opens a snapshot and resumes the event stream from
+its last sequence. Completed runs replay recorded transitions and timings.
+Older debates display **Reconstructed from summary** using their saved rounds.
+
+- `GET /debates/{id}/graph` returns the latest version of each node and `last_seq`.
+- `GET /debates/{id}/events?after_seq=N` replays newer events and follows live updates.
+  Clients can resume using `Last-Event-ID`.
+- `GET /debates/{id}/nodes/{node_id}` retrieves the larger recorded payload when the preview is shortened.
+
+These routes also exist under `/admin/debates/{id}` for authorized operators.
+The normal deployment migration creates the additive `debate_events` table on
+SQLite and PostgreSQL. `DEBATE_EVENTS_ENABLED` defaults to true. Set it to false
+on the API and workers to fall back to round summaries for new runs. Recorded
+events remain readable. Workflow event writes are best effort and tracked by
+`acr_debate_events_dropped_total`.
+
+Run the dashboard checks with `npm test` and `npm run build` from `web/`.
 
 ## Architecture
 
@@ -330,9 +365,13 @@ their full history as a backlog of events on connection.
 
 ### GitHub App credential isolation
 
-For multi-tenant deployments, install the GitHub App separately wherever repository access is required. GitHub webhook payloads must contain an installation ID; Janus stores that ID with the debate and mints a short-lived installation token for each GitHub API operation. Tokens are cached only by `(tenant_id, installation_id)` and are never persisted in the database or written to logs. Installation creation and deletion events maintain the tenant-to-installation registry.
+For multi-tenant deployments, install the App separately wherever repository access is required. Signed installation creation and deletion events maintain the tenant-to-installation registry. Redeliver the installation's creation event if a preexisting installation has no registry entry. Review deliveries resolve tenant ownership through this registry and duplicate deliveries reuse the existing debate. Repository owners, organization members, and collaborators can trigger comment-based reviews. Auto-merge requires approval from `janus.yaml` on the PR base commit, a passing review of the exact head commit, and a passing gate. A debate that produces a local patch requires a separate review of the committed changes.
 
-Provide `GITHUB_APP_PRIVATE_KEY` through the deployment secret manager (or an equivalent runtime secret injection mechanism), with PEM newlines represented as `\\n` when the platform requires a single-line environment value. The private key is App-scoped; repository isolation is enforced by GitHub installation tokens. Direct API requests may include `github_installation_id` to select the same scoped path. If App mode is not configured, a static `GITHUB_TOKEN` may be used for single-tenant legacy deployments only.
+Provide `GITHUB_APP_PRIVATE_KEY` through the deployment secret manager. Use `\\n` for PEM newlines on platforms that require a single-line value. Direct API requests may include a `github_installation_id` registered to their tenant. Use a static `GITHUB_TOKEN` only for a single-tenant legacy deployment without App mode.
+
+To rotate BYOK encryption, deploy a new `BYOK_ENCRYPTION_KEY` and keep the old
+key in `BYOK_PREVIOUS_ENCRYPTION_KEYS` until debates encrypted with it finish.
+Provide the same key configuration to the API and all workers during the transition.
 
 ---
 

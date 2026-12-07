@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from core.config import settings
 
 
-def _fernet() -> Fernet:
-    key = settings.BYOK_ENCRYPTION_KEY
-    if not key:
+def _fernet() -> MultiFernet:
+    active_key = settings.BYOK_ENCRYPTION_KEY
+    if not active_key:
         raise RuntimeError(
             "BYOK_ENCRYPTION_KEY must be configured before accepting request-level BYOK keys"
         )
     try:
-        return Fernet(key.encode("ascii"))
+        previous = [key.strip() for key in settings.BYOK_PREVIOUS_ENCRYPTION_KEYS.split(",") if key.strip()]
+        return MultiFernet([Fernet(key.encode("ascii")) for key in (active_key, *previous)])
     except (ValueError, TypeError) as exc:
         raise RuntimeError("BYOK_ENCRYPTION_KEY must be a valid Fernet key") from exc
 

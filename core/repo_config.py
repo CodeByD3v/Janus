@@ -15,7 +15,7 @@ from core.config import ModelConfig
 class CheckConfig:
     """A single validation check from janus.yaml."""
     name: str
-    command: str       # Shell command, e.g. "ruff check ."
+    command: str | list[str]
     timeout: int = 60  # Seconds
 
 @dataclass
@@ -37,21 +37,42 @@ class RepoConfig:
 
     @classmethod
     def from_yaml(cls, path: Path) -> RepoConfig:
-        """Load from a janus.yaml file. Returns empty config on any error."""
+        """Load janus.yaml and reject malformed validation or merge policy."""
         try:
-            with open(path) as f:
-                raw: dict[str, Any] = yaml.safe_load(f) or {}
-        except Exception:
-            return cls()
+            with path.open(encoding="utf-8") as config:
+                content = config.read(65_537)
+            if len(content) > 65_536:
+                raise ValueError("janus.yaml exceeds the configuration size limit")
+            raw: dict[str, Any] = yaml.safe_load(content) or {}
+        except (OSError, UnicodeError, yaml.YAMLError):
+            raise ValueError("janus.yaml could not be read as YAML") from None
+        return cls.from_mapping(raw)
 
+    @classmethod
+    def from_mapping(cls, raw: Any) -> RepoConfig:
+        if not isinstance(raw, dict):
+            raise ValueError("janus.yaml must contain a mapping")
+
+        validation = raw.get("validation", {})
+        if not isinstance(validation, dict) or not isinstance(validation.get("checks", []), list):
+            raise ValueError("validation.checks must be a list")
         checks = []
-        for c in raw.get("validation", {}).get("checks", []):
-            if isinstance(c, dict) and "name" in c and "command" in c:
-                checks.append(CheckConfig(
-                    name=c["name"],
-                    command=c["command"],
-                    timeout=int(c.get("timeout", 60)),
-                ))
+        for check in validation.get("checks", []):
+            if not isinstance(check, dict):
+                raise ValueError("Each validation check must be a mapping")
+            name = check.get("name")
+            command = check.get("command")
+            timeout = check.get("timeout", 60)
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Each validation check needs a name")
+            if not (
+                (isinstance(command, str) and command.strip())
+                or (isinstance(command, list) and command and all(isinstance(arg, str) for arg in command))
+            ):
+                raise ValueError("Each validation check needs a command or argument list")
+            if type(timeout) is not int or not 1 <= timeout <= 3600:
+                raise ValueError("Validation timeouts must be between 1 and 3600 seconds")
+            checks.append(CheckConfig(name, command, timeout))
 
         tests_section = raw.get("tests", {})
         configured_test_patterns = (
@@ -76,11 +97,13 @@ class RepoConfig:
         #   auto_merge_branches: ["dependabot/*"]
         #   auto_merge_authors: ["dependabot[bot]"]
         auto_merge_branches = raw.get("auto_merge_branches", [])
-        if not isinstance(auto_merge_branches, list):
-            auto_merge_branches = []
+        if not isinstance(auto_merge_branches, list) or not all(isinstance(branch, str) and branch for branch in auto_merge_branches):
+            raise ValueError("auto_merge_branches must be a list of nonempty strings")
         auto_merge_authors = raw.get("auto_merge_authors", [])
-        if not isinstance(auto_merge_authors, list):
-            auto_merge_authors = []
+        if not isinstance(auto_merge_authors, list) or not all(isinstance(author, str) and author for author in auto_merge_authors):
+            raise ValueError("auto_merge_authors must be a list of nonempty strings")
+        if type(raw.get("auto_merge", False)) is not bool:
+            raise ValueError("auto_merge must be a boolean")
 
         return cls(
             checks=checks,
@@ -110,8 +133,11 @@ class RepoConfig:
 
 def load_repo_config(repo_dir: str) -> RepoConfig:
     """Load janus.yaml from a repo, or return defaults."""
-    path = Path(repo_dir) / "janus.yaml"
+    root = Path(repo_dir).resolve()
+    path = root / "janus.yaml"
     if path.exists():
+        if not path.resolve().is_relative_to(root):
+            raise ValueError("janus.yaml must stay inside the repository")
         return RepoConfig.from_yaml(path)
     return RepoConfig()
 

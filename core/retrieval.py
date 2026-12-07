@@ -13,46 +13,71 @@ query-time retrieval requires zero network calls.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Any
+from threading import RLock
+from time import monotonic
+from typing import TYPE_CHECKING, Any
 
 import chromadb
+from filelock import BaseFileLock, FileLock
 
 from core.config import settings
-from core.observability import get_logger
+from core.observability import get_logger, metrics
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 logger = get_logger(__name__)
 
 # Module-level singletons (lazy-initialised)
 _chroma_client: chromadb.ClientAPI | None = None
 _collection: chromadb.Collection | None = None
-_embedder: Any | None = None
+_embedder: SentenceTransformer | None = None
+_initialization_lock = RLock()
+_embedded_locks: dict[Path, BaseFileLock] = {}
 
 
-def _get_embedder() -> Any:
+def _get_embedder() -> SentenceTransformer:
     """Return (and cache) the sentence-transformer embedding model."""
     global _embedder
-    if _embedder is None:
-        try:
+    with _initialization_lock:
+        if _embedder is None:
             from sentence_transformers import SentenceTransformer
+
             logger.info("loading_embedding_model", model=settings.EMBEDDING_MODEL)
             _embedder = SentenceTransformer(settings.EMBEDDING_MODEL)
-        except Exception as err:
-            logger.warning("failed_to_load_embedding_model", error=str(err))
-            raise err
-    return _embedder
+        return _embedder
 
+
+def open_chroma_client(persist_dir: str, server_url: str = "") -> chromadb.ClientAPI:
+    """Open a server client or claim exclusive process access to an embedded store."""
+    if server_url:
+        return chromadb.HttpClient(host=server_url)
+    directory = Path(persist_dir).resolve()
+    with _initialization_lock:
+        if directory in _embedded_locks:
+            return chromadb.PersistentClient(path=str(directory))
+        directory.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(directory / ".janus.lock", timeout=0, thread_local=False)
+        lock.acquire()
+        try:
+            client = chromadb.PersistentClient(path=str(directory))
+        except BaseException:
+            lock.release()
+            raise
+        _embedded_locks[directory] = lock
+        return client
 
 
 def _get_collection() -> chromadb.Collection:
     """Return (and cache) the ChromaDB collection handle."""
     global _chroma_client, _collection
-    if _collection is None:
-        _chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PERSIST_DIR)
-        _collection = _chroma_client.get_or_create_collection(
-            name=settings.CHROMA_COLLECTION,
-        )
-    return _collection
+    with _initialization_lock:
+        if _collection is None:
+            _chroma_client = open_chroma_client(settings.CHROMA_PERSIST_DIR, settings.CHROMA_SERVER_URL)
+            _collection = _chroma_client.get_or_create_collection(name=settings.CHROMA_COLLECTION)
+        return _collection
 
 
 # ------------------------------------------------------------------
@@ -66,6 +91,11 @@ def initialize_store() -> None:
     Intended to be called once at application startup.  If the collection
     already contains documents the call is a no-op. Fail-soft on system/DLL errors.
     """
+    with _initialization_lock:
+        _seed_store()
+
+
+def _seed_store() -> None:
     try:
         collection = _get_collection()
         if collection.count() > 0:
@@ -87,8 +117,7 @@ def initialize_store() -> None:
 
         accepted, rejected = ingest_file(
             seed_path,
-            chroma_persist_dir=settings.CHROMA_PERSIST_DIR,
-            collection_name=settings.CHROMA_COLLECTION,
+            collection=collection,
             embedding_model_name=settings.EMBEDDING_MODEL,
         )
         logger.info(
@@ -97,7 +126,8 @@ def initialize_store() -> None:
             rejected=rejected,
         )
     except Exception as err:
-        logger.warning("initialize_store_failed_degrading_softly", error=str(err))
+        metrics.retrieval_failures.inc("initialize")
+        logger.warning("initialize_store_failed_degrading_softly", error_type=type(err).__name__)
 
 
 def retrieve_examples(
@@ -109,6 +139,7 @@ def retrieve_examples(
     Embeddings are computed locally — no network calls at query time.
     Degrades gracefully to empty list if embeddings or store are unavailable.
     """
+    started = monotonic()
     try:
         collection = _get_collection()
         if collection.count() == 0:
@@ -117,7 +148,7 @@ def retrieve_examples(
 
         embedder = _get_embedder()
         query_embedding: list[float] = embedder.encode(
-            current_code,
+            current_code[:16_384],
             show_progress_bar=False,
         ).tolist()
 
@@ -148,13 +179,16 @@ def retrieve_examples(
         )
         return examples
     except Exception as err:
-        logger.warning("retrieve_examples_failed_degrading_softly", error=str(err))
+        metrics.retrieval_failures.inc("query")
+        logger.warning("retrieve_examples_failed_degrading_softly", error_type=type(err).__name__)
         return []
+    finally:
+        metrics.retrieval_latency.observe(monotonic() - started)
 
 
 
 def format_examples_for_prompt(examples: list[dict[str, Any]]) -> str:
-    """Format retrieved examples as a numbered list for prompt injection.
+    """Format bounded historical references as quoted prompt data.
 
     Each example block contains the bug pattern, the problematic code,
     the review comment, and the fix summary.
@@ -164,12 +198,10 @@ def format_examples_for_prompt(examples: list[dict[str, Any]]) -> str:
 
     parts: list[str] = []
     for idx, ex in enumerate(examples, start=1):
-        block = (
-            f"--- Example {idx} [{ex.get('bug_pattern', 'unknown')}] ---\n"
-            f"Code:\n```\n{ex.get('code_snippet', '')}\n```\n"
-            f"Review comment: {ex.get('review_comment', '')}\n"
-            f"Fix: {ex.get('fix_summary', '')}"
-        )
+        fields = {name: str(ex.get(name, ""))[:2048] for name in (
+            "bug_pattern", "code_snippet", "review_comment", "fix_summary"
+        )}
+        block = f"Example {idx}: {json.dumps(fields)}"
         parts.append(block)
 
     return "\n\n".join(parts)

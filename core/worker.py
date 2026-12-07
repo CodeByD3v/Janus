@@ -35,6 +35,7 @@ from core.gate import _is_docker_available
 from core.observability import get_logger
 from storage.db import claim_queued_session, get_session, run_migrations, sweep_zombie_session_ids
 from storage.models import DebateSession, WorkerHeartbeat
+from storage.workflow import NodeEvent, parent
 
 logger = get_logger(__name__)
 
@@ -67,7 +68,8 @@ def _mark_session_error(session_id: str, error_message: str) -> None:
     """Persist an execution error without running DB work on the event loop."""
     with get_session() as db:
         db.query(DebateSession).filter_by(id=session_id, status="running").update(
-            {"status": "error", "error_message": error_message, "updated_at": datetime.now(UTC)},
+            {"status": "error", "error_message": error_message, "updated_at": datetime.now(UTC),
+             "model_api_key_encrypted": None},
             synchronize_session=False,
         )
 
@@ -80,11 +82,12 @@ def _outcome_is_persisted(session_id: str, merged: bool) -> bool:
         return session.status in ("completed", "merged", "rejected", "error")
 
 
-def _load_commit_sha(session_id: str) -> str | None:
-    """Load the reviewed commit SHA in a worker thread."""
+def _verified_pr_delivery(session_id: str) -> tuple[bool, bool]:
+    from storage.models import GithubWebhookDelivery
+
     with get_session() as db:
-        session = db.query(DebateSession).filter_by(id=session_id).first()
-        return session.commit_sha if session else None
+        delivery = db.query(GithubWebhookDelivery).filter_by(debate_id=session_id).first()
+        return delivery is not None, bool(delivery and delivery.auto_merge_allowed)
 
 
 def _load_swept_pr_sessions(session_ids: list[str]) -> list[dict[str, Any]]:
@@ -192,9 +195,9 @@ class Worker:
                 raise RuntimeError("SANDBOX_WORK_ROOT must be an absolute, writable directory")
         if settings.USE_CONTAINERIZED_GATE and not await asyncio.to_thread(_is_docker_available):
             raise RuntimeError("Containerized gate requires an accessible Docker daemon")
-        run_migrations()
+        await asyncio.to_thread(run_migrations)
         from core.retrieval import initialize_store
-        initialize_store()
+        await asyncio.to_thread(initialize_store)
 
         logger.info(
             "worker_started",
@@ -226,7 +229,7 @@ class Worker:
             done = {t for t in self._active_tasks if t.done()}
             for t in done:
                 self._active_tasks.discard(t)
-                if t.exception():
+                if not t.cancelled() and t.exception():
                     logger.error(
                         "debate_task_failed",
                         error=str(t.exception()),
@@ -336,7 +339,7 @@ class Worker:
 
     async def _poll_cycle(self) -> None:
         """Try to claim and start one debate."""
-        if not self._semaphore._value:  # type: ignore[attr-defined]
+        if len(self._active_tasks) >= settings.WORKER_MAX_CONCURRENT:
             return  # At max concurrency, skip this cycle
 
         session_id = await asyncio.to_thread(claim_queued_session, self.worker_id)
@@ -367,8 +370,6 @@ class Worker:
             tenant_id = session_data["tenant_id"]
             pr_repo = session_data["pr_repo"]
             pr_number = session_data["pr_number"]
-            pr_branch = session_data["pr_branch"]
-            pr_author = session_data["pr_author"]
             commit_sha = session_data["commit_sha"]
             github_installation_id = session_data["github_installation_id"]
             webhook_url = session_data["webhook_url"]
@@ -385,10 +386,26 @@ class Worker:
 
             materialized_repo: Path | None = None
             effective_repo_ref = repo_ref
+            workflow = None
+            graph_status = None
             try:
+                from core.orchestrator.events import WorkflowRecorder
+
+                workflow = WorkflowRecorder(session_id)
+                entry = {"source": f"GitHub PR #{pr_number}" if pr_repo and pr_number else "API", "file": target_file}
+                if pr_repo:
+                    entry["repository"] = pr_repo
+                workflow.emit(NodeEvent("trigger", "trigger", "Entry point", "succeeded", summary=entry))
+
+                verified_pr, auto_merge_allowed = (
+                    await asyncio.to_thread(_verified_pr_delivery, session_id)
+                    if pr_repo and pr_number else (False, False)
+                )
                 # GitHub webhook rows carry a slug, not a local filesystem path.
                 # Materialize the exact reviewed commit before sandbox_copy().
-                if pr_repo and pr_number and not Path(repo_ref).is_dir():
+                if pr_repo and pr_number and (verified_pr or not Path(repo_ref).is_dir()):
+                    if not settings.USE_CONTAINERIZED_GATE:
+                        raise RuntimeError("GitHub reviews require the containerized validation gate")
                     if not commit_sha:
                         raise RuntimeError("GitHub review is missing a commit SHA")
                     from core.github_materializer import materialize_github_repo
@@ -405,7 +422,7 @@ class Worker:
                 from core.orchestrator import run_debate
                 from core.repo_config import load_repo_config
 
-                repo_config = load_repo_config(effective_repo_ref)
+                repo_config = await asyncio.to_thread(load_repo_config, effective_repo_ref)
                 model_config = None
                 if model_provider and model_name:
                     model_api_key = ""
@@ -427,6 +444,7 @@ class Worker:
                     debate_id=session_id,
                     tenant_id=tenant_id,
                     model_config=model_config,
+                    workflow=workflow,
                 )
 
                 logger.info(
@@ -448,56 +466,67 @@ class Worker:
 
                 if not await asyncio.to_thread(_outcome_is_persisted, session_id, result.merged):
                     logger.warning("debate_outcome_not_persisted", debate_id=session_id)
+                    await asyncio.to_thread(_mark_session_error, session_id, "Review outcome could not be persisted")
                     return
 
-                await asyncio.to_thread(
-                    notify_debate_outcome,
-                    debate_id=session_id,
-                    merged=result.merged,
-                    rounds=[asdict(r) for r in result.rounds],
-                    final_gate=result.final_gate,
-                    pr_repo=pr_repo,
-                    pr_number=pr_number,
-                    webhook_url=webhook_url,
-                    installation_id=github_installation_id,
-                    tenant_id=tenant_id,
-                    commit_sha=commit_sha,
-                    needs_human_review=result.needs_human_review,
-                )
+                if (pr_repo and (pr_number or commit_sha)) or webhook_url or settings.DEFAULT_WEBHOOK_URL:
+                    with workflow.node(
+                        "publish", "publish", "Publish results", parents=(parent(workflow.last_stage),),
+                    ) as publish:
+                        report = await asyncio.to_thread(
+                            notify_debate_outcome,
+                            debate_id=session_id,
+                            merged=result.merged,
+                            rounds=[asdict(r) for r in result.rounds],
+                            final_gate=result.final_gate,
+                            pr_repo=pr_repo,
+                            pr_number=pr_number,
+                            webhook_url=webhook_url,
+                            installation_id=github_installation_id,
+                            tenant_id=tenant_id,
+                            commit_sha=commit_sha,
+                            needs_human_review=result.needs_human_review,
+                        )
+                        delivered = report.get("delivered", False)
+                        publish.summary["delivery"] = "Delivered" if delivered else "Delivery failed"
+                        publish.detail.update(report)
+                        publish.status = "succeeded" if delivered else "failed"
 
                 # Phase 7: Auto-merge if all conditions are met.
                 # Best-effort — a failed merge never retroactively fails
                 # the debate. Only attempted when there's a PR to merge.
-                if pr_repo and pr_number and result.merged:
+                if pr_repo and pr_number and auto_merge_allowed and result.merged and len(result.rounds) == 1:
                     try:
-                        from core.auto_merge import execute_auto_merge, should_auto_merge
-                        from core.repo_config import load_repo_config
+                        from core.auto_merge import execute_auto_merge
 
-                        repo_config = load_repo_config(effective_repo_ref)
-                        if should_auto_merge(
-                            repo_config=repo_config,
-                            merged=result.merged,
-                            needs_human_review=result.needs_human_review,
-                            pr_branch=pr_branch,
-                            pr_author=pr_author,
-                        ):
-                            # Load commit_sha from session for SHA pinning off-loop.
-                            sha = await asyncio.to_thread(_load_commit_sha, session_id)
-                            await asyncio.to_thread(
+                        with workflow.node(
+                            "merge", "merge", "Auto-merge", parents=(parent(workflow.last_stage),),
+                        ) as merge:
+                            merged = await asyncio.to_thread(
                                 execute_auto_merge,
                                 pr_repo=pr_repo,
                                 pr_number=pr_number,
-                                commit_sha=sha,
+                                commit_sha=commit_sha,
                                 installation_id=github_installation_id,
                                 tenant_id=tenant_id,
                             )
+                            merge.status = "succeeded" if merged else "failed"
+                            merge.summary["result"] = "Merged on GitHub" if merged else "Merge did not complete"
                     except Exception as e:
                         logger.warning(
                             "auto_merge_error",
                             debate_id=session_id,
                             error=str(e),
                         )
+                elif pr_repo and pr_number:
+                    workflow.emit(NodeEvent(
+                        "merge", "merge", "Auto-merge", "skipped", parents=(parent(workflow.last_stage),),
+                        summary={"result": "Auto-merge requirements were not met"},
+                    ))
 
+            except asyncio.CancelledError:
+                graph_status = "cancelled"
+                raise
             except Exception as e:
                 logger.error(
                     "debate_failed",
@@ -506,8 +535,10 @@ class Worker:
                     exc_info=True,
                 )
                 # Mark session as errored without blocking the event loop.
-                await asyncio.to_thread(_mark_session_error, session_id, str(e))
+                await asyncio.to_thread(_mark_session_error, session_id, "Review execution failed. See worker logs for details.")
             finally:
+                if workflow is not None:
+                    await workflow.finish(graph_status)
                 if materialized_repo is not None:
                     from core.github_materializer import cleanup_materialized_repo
                     await asyncio.to_thread(cleanup_materialized_repo, materialized_repo)
