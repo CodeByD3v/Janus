@@ -60,7 +60,9 @@ def mock_github(monkeypatch, *, head=OLD, base=BASE, error=False, changed_policy
             return httpx.Response(200, json={"state": "open", "draft": False,
                 "head": {"sha": head, "ref": "feature", "repo": {"full_name": "owner/repo"}},
                 "base": {"repo": {"full_name": "owner/repo"}, "sha": base, "ref": "main"}})
-        assert json.loads(request.content)["variables"]["input"]["expectedHeadOid"] == OLD
+        commit_input = json.loads(request.content)["variables"]["input"]
+        assert commit_input["branch"] == {"repositoryNameWithOwner": "owner/repo", "branchName": "feature"}
+        assert commit_input["expectedHeadOid"] == OLD
         if error:
             return httpx.Response(200, json={"errors": [{"message": "head moved"}]})
         return httpx.Response(200, json={"data": {"createCommitOnBranch": {"commit": {"oid": NEW}}}})

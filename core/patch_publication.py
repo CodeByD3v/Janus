@@ -185,7 +185,7 @@ def publish_and_validate(session_id: str) -> str | None:
             response = client.post(graphql, headers=headers, json={
                 "query": _MUTATION,
                 "variables": {"input": {
-                    "branch": {"repositoryNameWithOwner": repo, "refName": branch},
+                    "branch": {"repositoryNameWithOwner": repo, "branchName": branch},
                     "expectedHeadOid": expected,
                     "message": {"headline": f"[Janus] Apply validated fix ({session_id})"},
                     "fileChanges": {"additions": [
