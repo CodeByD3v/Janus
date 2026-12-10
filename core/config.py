@@ -163,6 +163,23 @@ class Settings:
     APP_NAME: str = "adversarial_code_review"
 
     # --- Database ---
+    PUBLIC_ONBOARDING_ENABLED: bool = field(default_factory=lambda: _optional("PUBLIC_ONBOARDING_ENABLED", "false").lower() in ("true", "1", "yes"))
+    PUBLIC_BASE_URL: str = field(default_factory=lambda: _optional("PUBLIC_BASE_URL", ""))
+    GITHUB_CLIENT_ID: str = field(default_factory=lambda: _optional("GITHUB_CLIENT_ID", ""))
+    GITHUB_CLIENT_SECRET: str = field(default_factory=lambda: _optional("GITHUB_CLIENT_SECRET", ""))
+    GITHUB_APP_SLUG: str = field(default_factory=lambda: _optional("GITHUB_APP_SLUG", ""))
+    PUBLIC_PRIVACY_URL: str = field(default_factory=lambda: _optional("PUBLIC_PRIVACY_URL", ""))
+    PUBLIC_TERMS_URL: str = field(default_factory=lambda: _optional("PUBLIC_TERMS_URL", ""))
+    PUBLIC_ABUSE_CONTACT: str = field(default_factory=lambda: _optional("PUBLIC_ABUSE_CONTACT", ""))
+    FREE_MONTHLY_REVIEWS: int = field(default_factory=lambda: _optional_int("FREE_MONTHLY_REVIEWS", 25))
+    PRO_MONTHLY_REVIEWS: int = field(default_factory=lambda: _optional_int("PRO_MONTHLY_REVIEWS", 500))
+    FREE_CONCURRENT_REVIEWS: int = field(default_factory=lambda: _optional_int("FREE_CONCURRENT_REVIEWS", 2))
+    PRO_CONCURRENT_REVIEWS: int = field(default_factory=lambda: _optional_int("PRO_CONCURRENT_REVIEWS", 8))
+    STRIPE_SECRET_KEY: str = field(default_factory=lambda: _optional("STRIPE_SECRET_KEY", ""))
+    STRIPE_WEBHOOK_SECRET: str = field(default_factory=lambda: _optional("STRIPE_WEBHOOK_SECRET", ""))
+    STRIPE_PRO_PRICE_ID: str = field(default_factory=lambda: _optional("STRIPE_PRO_PRICE_ID", ""))
+    STRIPE_API_VERSION: str = field(default_factory=lambda: _optional("STRIPE_API_VERSION", "2026-11-18.endive"))
+
     DATABASE_URL: str = field(
         default_factory=lambda: _optional("DATABASE_URL", "sqlite:///./adversarial_code_review.db")
     )
@@ -469,6 +486,21 @@ class Settings:
         """Validate settings required for the API server. Call at startup."""
         if not self.DATABASE_URL:
             raise ValueError("DATABASE_URL is required for the API server")
+        billing = (self.STRIPE_SECRET_KEY, self.STRIPE_WEBHOOK_SECRET, self.STRIPE_PRO_PRICE_ID)
+        if any(billing) and not all(billing):
+            raise ValueError("Stripe requires a secret key, webhook signing secret, and Pro price ID")
+        if self.PUBLIC_ONBOARDING_ENABLED:
+            from urllib.parse import urlsplit
+
+            for name in ("PUBLIC_BASE_URL", "PUBLIC_PRIVACY_URL", "PUBLIC_TERMS_URL"):
+                url = urlsplit(getattr(self, name))
+                if url.scheme != "https" or not url.netloc or url.username or url.query or url.fragment:
+                    raise ValueError(f"{name} must be an absolute HTTPS URL")
+            for name in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "GITHUB_APP_SLUG",
+                         "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET",
+                         "PUBLIC_ABUSE_CONTACT", "BYOK_ENCRYPTION_KEY"):
+                if not getattr(self, name):
+                    raise ValueError(f"{name} is required for public onboarding")
 
     def validate_for_worker(self) -> None:
         """Validate settings required for the worker. Call at startup."""
@@ -498,6 +530,9 @@ class Settings:
         """Reject unsafe debate-control values instead of silently degrading."""
         if not 1 <= self.API_KEY_MIN_LENGTH <= 1024:
             raise ValueError("API_KEY_MIN_LENGTH must be between 1 and 1024")
+        for name in ("FREE_MONTHLY_REVIEWS", "PRO_MONTHLY_REVIEWS", "FREE_CONCURRENT_REVIEWS", "PRO_CONCURRENT_REVIEWS"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be positive")
         if self.MAX_ROUNDS < 1:
             raise ValueError("ADV_REVIEW_MAX_ROUNDS must be at least 1")
         if self.CIRCUIT_BREAKER_FAILURE_THRESHOLD < 1:

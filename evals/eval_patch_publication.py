@@ -1,0 +1,216 @@
+"""Patch publication safety: SHA races, gate failures and crash-safe claims."""
+
+import asyncio
+import base64
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import core.patch_publication as publication
+import storage.db as database
+from core.config import settings
+from storage.models import Base, DebateSession, GithubWebhookDelivery, PatchPublication
+
+OLD = "a" * 40
+NEW = "b" * 40
+BASE = "d" * 40
+
+
+@pytest.fixture
+def proposed(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'patch.db'}")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(database, "_engine", engine)
+    monkeypatch.setattr(database, "_SessionFactory", sessionmaker(bind=engine, expire_on_commit=False))
+    monkeypatch.setattr(publication, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
+    monkeypatch.setattr(publication, "github_headers", lambda *a: {"Authorization": "Bearer fake"})
+    with database.get_session() as db:
+        row = DebateSession(id="debate", repo_ref="owner/repo", target_file="a.py", ticket="fix", tenant_id="one",
+                            status="completed", merged=True, reviewer_verdict="PASS", needs_human_review=False,
+                            pr_repo="owner/repo", pr_number=1, pr_branch="feature", commit_sha=OLD,
+                            github_installation_id=42)
+        row.final_gate = {"passed": True, "checks": []}
+        db.add(row)
+        db.add(GithubWebhookDelivery(payload_digest="digest", debate_id="debate", apply_patch_allowed=True,
+                                     patch_base_sha=BASE))
+    publication.store_proposal("debate", {"a.py": base64.b64encode(b"fixed\n").decode()})
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "a.py").write_bytes(b"fixed\n")
+    monkeypatch.setattr(publication, "materialize_github_repo", lambda *a: checkout)
+    monkeypatch.setattr(publication, "sandbox_copy", lambda *a: checkout)
+    monkeypatch.setattr(publication, "cleanup_materialized_repo", lambda *a: None)
+    monkeypatch.setattr(publication, "run_full_gate", lambda *a: {"passed": True, "checks": []})
+    yield checkout
+    engine.dispose()
+
+
+def mock_github(monkeypatch, *, head=OLD, base=BASE, error=False, changed_policy=False):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.method == "GET":
+            if request.url.path.endswith("/contents/janus.yaml"):
+                return httpx.Response(200, json={"sha": "changed" if changed_policy and request.url.params["ref"] == OLD else "trusted"})
+            return httpx.Response(200, json={"state": "open", "draft": False,
+                "head": {"sha": head, "ref": "feature", "repo": {"full_name": "owner/repo"}},
+                "base": {"repo": {"full_name": "owner/repo"}, "sha": base, "ref": "main"}})
+        assert json.loads(request.content)["variables"]["input"]["expectedHeadOid"] == OLD
+        if error:
+            return httpx.Response(200, json={"errors": [{"message": "head moved"}]})
+        return httpx.Response(200, json={"data": {"createCommitOnBranch": {"commit": {"oid": NEW}}}})
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(publication.httpx, "Client", lambda **kwargs: client)
+    return requests
+
+
+def test_publish_exact_sha_gate_and_never_publish_twice(proposed, monkeypatch):
+    requests = mock_github(monkeypatch)
+    assert publication.publish_and_validate("debate") == NEW
+    assert publication.publication_summary("debate")["status"] == "validated"
+    assert publication.publish_and_validate("debate") is None
+    assert len(requests) == 4
+    with database.get_session() as db:
+        assert db.get(DebateSession, "debate").commit_sha == OLD
+
+
+@pytest.mark.parametrize("head,error", [("c" * 40, False), (OLD, True)])
+def test_racing_head_blocks_publication(proposed, monkeypatch, head, error):
+    requests = mock_github(monkeypatch, head=head, error=error)
+    assert publication.publish_and_validate("debate") is None
+    assert publication.publication_summary("debate")["status"] == "blocked"
+    assert len(requests) == (4 if error else 1)
+
+
+def test_untrusted_validation_policy_cannot_publish(proposed, monkeypatch):
+    requests = mock_github(monkeypatch, changed_policy=True)
+    assert publication.publish_and_validate("debate") is None
+    assert publication.publication_summary("debate")["status"] == "blocked"
+    assert all(request.method == "GET" for request in requests)
+
+
+def test_gate_failure_leaves_patch_unmerged(proposed, monkeypatch):
+    mock_github(monkeypatch)
+    monkeypatch.setattr(publication, "run_full_gate", lambda *a: {"passed": False, "checks": []})
+    assert publication.publish_and_validate("debate") is None
+    summary = publication.publication_summary("debate")
+    assert summary["published_sha"] == NEW
+    assert summary["status"] == "validation_failed"
+
+
+def test_no_base_opt_in_or_inconclusive_never_calls_github(proposed, monkeypatch):
+    def network_forbidden(**kwargs):
+        pytest.fail("unexpected network call")
+    monkeypatch.setattr(publication.httpx, "Client", network_forbidden)
+    with database.get_session() as db:
+        db.query(GithubWebhookDelivery).update({"apply_patch_allowed": False})
+    assert publication.publish_and_validate("debate") is None
+    with database.get_session() as db:
+        db.query(GithubWebhookDelivery).update({"apply_patch_allowed": True})
+        db.get(DebateSession, "debate").needs_human_review = True
+    assert publication.publish_and_validate("debate") is None
+
+
+def test_gate_cannot_mutate_proposed_bytes(proposed, monkeypatch):
+    mock_github(monkeypatch)
+
+    def tamper(*args):
+        (proposed / "a.py").write_bytes(b"changed by tests")
+        return {"passed": True, "checks": []}
+
+    monkeypatch.setattr(publication, "run_full_gate", tamper)
+    assert publication.publish_and_validate("debate") is None
+
+
+def test_skipped_counterexample_blocks_the_published_commit(proposed, monkeypatch):
+    mock_github(monkeypatch)
+    name = "tests/test_regression.py"
+    test_file = proposed / name
+    test_file.parent.mkdir()
+    test_file.write_bytes(b"test evidence")
+    with database.get_session() as db:
+        row = db.get(PatchPublication, "debate")
+        row.files_json = json.dumps({**json.loads(row.files_json), name: "dGVzdCBldmlkZW5jZQ=="})
+    monkeypatch.setattr(publication, "run_candidate_test", lambda *a, **k: {
+        "passed": True, "executed": False, "detail": "1 skipped",
+    })
+    assert publication.publish_and_validate("debate") is None
+    assert publication.publication_summary("debate")["status"] == "validation_failed"
+
+
+def test_published_gate_requires_container_with_readonly_checkout(tmp_path, monkeypatch):
+    import core.gate as gate
+
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return gate.subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", run)
+    with gate.immutable_workspace():
+        monkeypatch.setattr(gate, "settings", replace(settings, USE_CONTAINERIZED_GATE=False))
+        assert gate._run(["pytest"], tmp_path)[0] != 0
+        assert calls == []
+        monkeypatch.setattr(gate, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
+        assert gate._run(["pytest"], tmp_path)[0] == 0
+    docker = calls[-1]
+    assert docker[docker.index("--mount") + 1].endswith(",readonly")
+
+
+def test_capture_excludes_unrelated_changes_and_existing_tests(tmp_path):
+    original, candidate = tmp_path / "original", tmp_path / "candidate"
+    for root in (original, candidate):
+        (root / "tests").mkdir(parents=True)
+        (root / "a.py").write_text("original")
+        (root / "tests/test_existing.py").write_text("old")
+    (candidate / "a.py").write_text("fixed")
+    (candidate / "tests/test_existing.py").write_text("tampered")
+    (candidate / "tests/test_new.py").write_text("assert True")
+    (candidate / "janus.yaml").write_text("auto_merge: true")
+    (candidate / "tests/test_unconfirmed.py").write_text("assert True")
+    assert set(publication.capture_proposal(original, candidate, "a.py", {"test_new.py"})) == {"a.py", "tests/test_new.py"}
+
+
+@pytest.mark.parametrize("validated", [True, False])
+def test_worker_only_merges_the_validated_published_sha(proposed, monkeypatch, validated):
+    import core.auto_merge as auto_merge
+    import core.github_materializer as materializer
+    import core.notifications as notifications
+    import core.orchestrator as orchestrator
+    import core.worker as worker
+    from core.orchestrator.models import DebateResult, RoundLog
+
+    with database.get_session() as db:
+        db.query(GithubWebhookDelivery).update({"auto_merge_allowed": True})
+    monkeypatch.setattr(worker, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
+    monkeypatch.setattr(materializer, "materialize_github_repo", lambda *a, **k: proposed)
+    monkeypatch.setattr(materializer, "cleanup_materialized_repo", lambda *a: None)
+    result = DebateResult(merged=True, reviewer_verdict="PASS", proposed_files={"a.py": "Zml4ZWQK"},
+                          rounds=[RoundLog(0, "", "issue", {}), RoundLog(1, "fixed", "pass", {})],
+                          final_gate={"passed": True, "checks": []})
+
+    async def debate(**kwargs):
+        return result
+
+    monkeypatch.setattr(orchestrator, "run_debate", debate)
+    monkeypatch.setattr(publication, "publish_and_validate", lambda *_: NEW if validated else None)
+    monkeypatch.setattr(publication, "publication_summary", lambda *_: {
+        "status": "validated" if validated else "validation_failed", "published_sha": NEW,
+        "gate": {"passed": validated, "checks": []},
+    })
+    merges, reports = [], []
+    monkeypatch.setattr(auto_merge, "execute_auto_merge", lambda **kwargs: merges.append(kwargs) or True)
+    monkeypatch.setattr(notifications, "notify_debate_outcome", lambda **kwargs: reports.append(kwargs) or {"delivered": True})
+    asyncio.run(worker.Worker()._run_debate("debate"))
+    assert len(merges) == int(validated)
+    if validated:
+        assert merges[0]["commit_sha"] == NEW
+    assert reports[0]["commit_sha"] == NEW
+    assert reports[0]["merged"] is validated

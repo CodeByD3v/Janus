@@ -30,6 +30,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import case, desc, func, or_, text
 from sqlalchemy.orm import Query as ORMQuery
+from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
 from api.auth import key_store, require_admin_api_key, require_api_key
@@ -102,10 +103,14 @@ if _cors_origins:
         allow_headers=["X-API-Key", "Content-Type", "Last-Event-ID"],
     )
 
+from api.billing import router as billing_router  # noqa: E402
 from api.github_app import github_router  # noqa: E402
+from api.onboarding import router as onboarding_router  # noqa: E402
 
 app.include_router(github_router)
 app.include_router(workflow_router)
+app.include_router(onboarding_router)
+app.include_router(billing_router)
 
 
 _ADMIN_DASHBOARD_HTML = """<!doctype html>
@@ -279,9 +284,12 @@ def _build_round_response(round_: Round) -> RoundResponse:
     )
 
 
-def _build_debate_response(session: DebateSession) -> DebateResponse:
+def _build_debate_response(session: DebateSession, db: Session) -> DebateResponse:
     """Convert a persisted debate and its rounds to the API schema."""
+    from core.patch_publication import publication_summary
+
     cost = session.cost
+    publication = publication_summary(session.id, db=db)
     if cost is not None:
         cost.pop("calls_per_key", None)
     return DebateResponse(
@@ -298,6 +306,7 @@ def _build_debate_response(session: DebateSession) -> DebateResponse:
         pr_repo=session.pr_repo,
         pr_number=session.pr_number,
         commit_sha=session.commit_sha,
+        publication=sanitize_dict(publication) if publication is not None else None,
         webhook_url=session.webhook_url,
         reviewer_verdict=session.reviewer_verdict,
         needs_human_review=session.needs_human_review,
@@ -512,7 +521,7 @@ def get_admin_debate(
         session = db.query(DebateSession).filter_by(id=debate_id).first()
         if session is None:
             raise HTTPException(status_code=404, detail="Debate not found")
-        return _build_debate_response(session)
+        return _build_debate_response(session, db)
 
 
 @app.get(
@@ -684,6 +693,9 @@ def create_debate(
             raise HTTPException(status_code=503, detail="Model credential storage is unavailable") from None
 
     with get_session() as db:
+        from core.tenants import reserve_review
+
+        reserve_review(db, tenant_id, direct_api=True)
         session = DebateSession(
             id=debate_id,
             repo_ref=body.repo_ref,
@@ -740,7 +752,7 @@ def get_debate(
         session = db.query(DebateSession).filter_by(id=debate_id, tenant_id=tenant_id).first()
         if session is None:
             raise HTTPException(status_code=404, detail="Debate not found")
-        return _build_debate_response(session)
+        return _build_debate_response(session, db)
 
 
 @app.get("/livez", status_code=204, include_in_schema=False)

@@ -368,6 +368,12 @@ class Worker:
             target_file = session_data["target_file"]
             ticket = session_data["ticket"]
             tenant_id = session_data["tenant_id"]
+            if tenant_id:
+                from core.tenants import account_enabled
+
+                if not await asyncio.to_thread(account_enabled, tenant_id):
+                    await asyncio.to_thread(_mark_session_error, session_id, "Tenant account is disabled")
+                    return
             pr_repo = session_data["pr_repo"]
             pr_number = session_data["pr_number"]
             commit_sha = session_data["commit_sha"]
@@ -469,6 +475,28 @@ class Worker:
                     await asyncio.to_thread(_mark_session_error, session_id, "Review outcome could not be persisted")
                     return
 
+                merge_sha = commit_sha if len(result.rounds) == 1 else None
+                notification_sha = commit_sha
+                notification_passed = result.merged
+                notification_gate = result.final_gate
+                if getattr(result, "proposed_files", None):
+                    from core.patch_publication import publication_summary, publish_and_validate
+
+                    with workflow.node(
+                        "patch.publish", "publish", "Apply patch and validate commit",
+                        parents=(parent(workflow.last_stage),),
+                    ) as patch_publish:
+                        merge_sha = await asyncio.to_thread(publish_and_validate, session_id)
+                        publication = await asyncio.to_thread(publication_summary, session_id)
+                        patch_publish.status = "succeeded" if merge_sha else (
+                            "skipped" if publication and publication["status"] == "proposed" else "failed"
+                        )
+                        patch_publish.summary["result"] = (publication or {}).get("status", "unavailable")
+                        if publication:
+                            notification_sha = publication.get("published_sha") or commit_sha
+                            notification_gate = publication.get("gate") or {"passed": False, "checks": []}
+                        notification_passed = merge_sha is not None
+
                 if (pr_repo and (pr_number or commit_sha)) or webhook_url or settings.DEFAULT_WEBHOOK_URL:
                     with workflow.node(
                         "publish", "publish", "Publish results", parents=(parent(workflow.last_stage),),
@@ -476,16 +504,16 @@ class Worker:
                         report = await asyncio.to_thread(
                             notify_debate_outcome,
                             debate_id=session_id,
-                            merged=result.merged,
+                            merged=notification_passed,
                             rounds=[asdict(r) for r in result.rounds],
-                            final_gate=result.final_gate,
+                            final_gate=notification_gate,
                             pr_repo=pr_repo,
                             pr_number=pr_number,
                             webhook_url=webhook_url,
                             installation_id=github_installation_id,
                             tenant_id=tenant_id,
-                            commit_sha=commit_sha,
-                            needs_human_review=result.needs_human_review,
+                            commit_sha=notification_sha,
+                            needs_human_review=result.needs_human_review or not notification_passed,
                         )
                         delivered = report.get("delivered", False)
                         publish.summary["delivery"] = "Delivered" if delivered else "Delivery failed"
@@ -495,7 +523,9 @@ class Worker:
                 # Phase 7: Auto-merge if all conditions are met.
                 # Best-effort — a failed merge never retroactively fails
                 # the debate. Only attempted when there's a PR to merge.
-                if pr_repo and pr_number and auto_merge_allowed and result.merged and len(result.rounds) == 1:
+                if (pr_repo and pr_number and auto_merge_allowed and result.merged
+                        and not result.needs_human_review and result.reviewer_verdict == "PASS"
+                        and merge_sha):
                     try:
                         from core.auto_merge import execute_auto_merge
 
@@ -506,7 +536,7 @@ class Worker:
                                 execute_auto_merge,
                                 pr_repo=pr_repo,
                                 pr_number=pr_number,
-                                commit_sha=commit_sha,
+                                commit_sha=merge_sha,
                                 installation_id=github_installation_id,
                                 tenant_id=tenant_id,
                             )

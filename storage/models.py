@@ -26,7 +26,7 @@ from sqlalchemy import (
     String,
     Text,
 )
-from sqlalchemy.orm import DeclarativeBase, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
@@ -53,6 +53,7 @@ class GithubInstallation(Base):
     installation_id: int = Column(Integer, nullable=False, unique=True, index=True)  # type: ignore[assignment]
     account_login: str = Column(String(256), nullable=False)  # type: ignore[assignment]
     account_type: str = Column(String(32), nullable=False)  # type: ignore[assignment]  # 'User' or 'Organization'
+    account_id: str | None = Column(String(32))  # type: ignore[assignment]
     tenant_id: str | None = Column(String(128), nullable=True)  # type: ignore[assignment]
     created_at: datetime = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC))  # type: ignore[assignment]
 
@@ -65,6 +66,65 @@ class GithubWebhookDelivery(Base):
     delivery_id: str | None = Column(String(128), unique=True)  # type: ignore[assignment]
     debate_id: str | None = Column(String(36), index=True)  # type: ignore[assignment]
     auto_merge_allowed: bool = Column(Boolean, nullable=False, default=False)  # type: ignore[assignment]
+    apply_patch_allowed: bool = Column(Boolean, nullable=False, default=False)  # type: ignore[assignment]
+    patch_base_sha: str | None = Column(String(64))  # type: ignore[assignment]
+
+
+class PatchPublication(Base):
+    """Durable proposal and publication outcome, distinct from the debate gate."""
+
+    __tablename__ = "patch_publications"
+    session_id: str = Column(String(36), ForeignKey("debate_sessions.id", ondelete="CASCADE"), primary_key=True)  # type: ignore[assignment]
+    files_json: str = Column(Text, nullable=False)  # type: ignore[assignment]
+    status: str = Column(String(32), nullable=False, default="proposed")  # type: ignore[assignment]
+    published_sha: str | None = Column(String(64))  # type: ignore[assignment]
+    gate_json: str | None = Column(Text)  # type: ignore[assignment]
+    error: str | None = Column(String(256))  # type: ignore[assignment]
+
+
+class TenantAccount(Base):
+    __tablename__ = "tenant_accounts"
+    tenant_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    self_serve: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(24), default="active")
+    tier: Mapped[str] = mapped_column(String(24), default="free")
+    usage_month: Mapped[str] = mapped_column(String(7), default="")
+    reviews_used: Mapped[int] = mapped_column(Integer, default=0)
+    stripe_customer: Mapped[str | None] = mapped_column(String(128), unique=True)
+    stripe_subscription: Mapped[str | None] = mapped_column(String(128), unique=True)
+    subscription_status: Mapped[str | None] = mapped_column(String(32))
+    checkout_id: Mapped[str | None] = mapped_column(String(128))
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TenantCredential(Base):
+    __tablename__ = "tenant_credentials"
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenant_accounts.tenant_id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class OnboardingState(Base):
+    __tablename__ = "onboarding_states"
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    browser_hash: Mapped[str] = mapped_column(String(64))
+    verifier_encrypted: Mapped[str] = mapped_column(Text)
+    installation_id: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PublicRequestBucket(Base):
+    __tablename__ = "public_request_buckets"
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    window: Mapped[int] = mapped_column(Integer)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class BillingEvent(Base):
+    __tablename__ = "billing_events"
+    event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
 
 class DebateSession(Base):

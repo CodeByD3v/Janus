@@ -44,3 +44,4 @@ class DebateResult:
     cost: dict[str, Any] | None = None
     needs_human_review: bool = False  # True when any round was INCONCLUSIVE
     reviewer_verdict: str = "ISSUE_FOUND"  # Final verdict from last round
+    proposed_files: dict[str, str] = field(default_factory=dict)  # base64 file bytes

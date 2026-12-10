@@ -96,6 +96,9 @@ class ReviewExample:
                 raise ValueError(
                     f"line {line_number}: executable_evidence.{field} must be true"
                 )
+        for field in ("test_path", "test_command"):
+            if not isinstance(evidence[field], str) or not evidence[field].strip():
+                raise ValueError(f"line {line_number}: executable_evidence.{field} must be a nonempty string")
 
         return cls(
             id=record["id"].strip(),
@@ -104,7 +107,7 @@ class ReviewExample:
             review_comment=record["review_comment"].strip(),
             fix_summary=record["fix_summary"].strip(),
             provenance={field: provenance[field].strip() for field in PROVENANCE_FIELDS},
-            executable_evidence={field: evidence[field] for field in EVIDENCE_FIELDS},
+            executable_evidence=dict(evidence),
         )
 
     def to_sft_record(self) -> dict[str, Any]:

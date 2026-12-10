@@ -128,7 +128,12 @@ def run_migrations() -> None:
     """
     logger.info("running_migrations", database_url=_sanitize_url(settings.DATABASE_URL))
     additive_columns = {
-        "github_webhook_deliveries": {"auto_merge_allowed": "BOOLEAN NOT NULL DEFAULT FALSE"},
+        "github_installations": {"account_id": "VARCHAR(32)"},
+        "github_webhook_deliveries": {
+            "auto_merge_allowed": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "apply_patch_allowed": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "patch_base_sha": "VARCHAR(64)",
+        },
         "debate_sessions": {
             "reviewer_verdict": "VARCHAR(32)",
             "needs_human_review": "BOOLEAN DEFAULT FALSE",

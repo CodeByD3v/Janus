@@ -217,6 +217,7 @@ class DebateResponse(BaseModel):
     pr_repo: str | None = None
     pr_number: int | None = None
     commit_sha: str | None = None
+    publication: dict[str, Any] | None = None
     webhook_url: str | None = None
     reviewer_verdict: str | None = None
     needs_human_review: bool | None = None

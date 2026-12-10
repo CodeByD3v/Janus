@@ -17,6 +17,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
@@ -230,9 +231,15 @@ async def require_api_key(
         raise HTTPException(status_code=401, detail="Missing X-API-Key header")
 
     tenant_id = key_store.validate_key(api_key)
+    from core.tenants import account_enabled, credential_tenant
+
+    if tenant_id is None and key_store._metadata_for(api_key) is None:
+        tenant_id = await asyncio.to_thread(credential_tenant, api_key)
     if tenant_id is None:
         logger.warning("auth_invalid_key", path=request.url.path)
         raise HTTPException(status_code=401, detail="Invalid API key")
+    if not await asyncio.to_thread(account_enabled, tenant_id):
+        raise HTTPException(status_code=403, detail="Tenant account is disabled")
 
     is_write = request.method == "POST"
     bucket = ("write", tenant_id) if is_write else tenant_id

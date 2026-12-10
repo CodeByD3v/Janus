@@ -118,10 +118,11 @@ async def run_debate(
     try:
         sandbox = await asyncio.to_thread(sandbox_copy, repo_dir)
         baseline_sandbox = await asyncio.to_thread(sandbox_copy, repo_dir)
-        return await _run_debate_inner(
+        result = await _run_debate_inner(
             repo_dir, target_file, ticket, debate_id, tenant_id,
             sandbox, baseline_sandbox, cost_tracker, model_config, workflow=workflow,
         )
+        return result
     except asyncio.CancelledError:
         graph_status = "cancelled"
         raise
@@ -191,6 +192,17 @@ async def _run_debate_inner(
 
     user_id = "service_account"
     result = DebateResult(merged=False, sandbox_path=str(sandbox))
+    confirmed_tests: set[str] = set()
+
+    async def record_proposal() -> None:
+        if result.merged and confirmed_tests:
+            from core.patch_publication import capture_proposal, store_proposal
+
+            result.proposed_files = await asyncio.to_thread(
+                capture_proposal, Path(repo_dir), sandbox, target_file, confirmed_tests,
+            )
+            if result.proposed_files:
+                await asyncio.to_thread(store_proposal, debate_id, result.proposed_files)
 
     async def _save_round(round_log: RoundLog) -> None:
         if not await _persist_with_timeout(_persist_round, debate_id, round_log):
@@ -214,6 +226,7 @@ async def _run_debate_inner(
         if not confirmed:
             evidence["reason"] = reason
         if confirmed:
+            confirmed_tests.add(reason)
             return verdict, False
         logger.warning(
             "reviewer_issue_without_executable_evidence",
@@ -761,6 +774,7 @@ async def _run_debate_inner(
     result.cost = cost_tracker.to_dict()
 
     # Update metrics
+    await record_proposal()
     metrics.debates_completed.inc()
     metrics.rounds_per_debate.observe(len(result.rounds))
     if result.merged:

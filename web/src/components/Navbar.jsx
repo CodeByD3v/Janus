@@ -24,6 +24,10 @@ export default function Navbar({ activeSurface, setActiveSurface, apiKey, setApi
         <div className="flex items-center gap-5">
           {/* Surface Switcher Pills */}
           <nav className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg text-xs font-medium">
+            <button onClick={() => setActiveSurface('account')}
+              className={`px-3 py-1.5 rounded-md ${activeSurface === 'account' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600'}`}>
+              Account
+            </button>
             <button
               onClick={() => setActiveSurface('customer')}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-md transition-all ${

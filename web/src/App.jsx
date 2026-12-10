@@ -5,9 +5,13 @@ import Navbar from './components/Navbar';
 import CustomerDashboard from './components/CustomerDashboard';
 import AdminConsole from './components/AdminConsole';
 import LiveDebateView from './components/LiveDebateView';
+import AccountPanel from './components/AccountPanel';
 
 export default function App() {
-  const [activeSurface, setActiveSurface] = useState('customer'); // 'customer' | 'admin'
+  const [activeSurface, setActiveSurface] = useState(() => {
+    const query = new URLSearchParams(window.location.search);
+    return ['onboarding', 'installation_id', 'account', 'code'].some((key) => query.has(key)) ? 'account' : 'customer';
+  });
   const [selectedDebateId, setSelectedDebateId] = useState(null);
   const [apiKey, setApiKey] = useState('');
   const [showDemo, setShowDemo] = useState(false);
@@ -26,7 +30,9 @@ export default function App() {
       />
 
       <main>
-        {showDemo ? (
+        {activeSurface === 'account' ? (
+          <AccountPanel apiKey={apiKey} setApiKey={setApiKey} />
+        ) : showDemo ? (
           <div className="mx-auto max-w-[1520px] px-4 py-6 sm:px-6">
             <WorkflowGraph demo onBack={() => setShowDemo(false)} />
           </div>

@@ -7,6 +7,7 @@ across simulated restarts, and upsert idempotency. No API key needed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import uuid
@@ -57,7 +58,24 @@ def temp_chroma_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Create a temporary ChromaDB directory and patch settings to use it."""
     chroma_dir = str(tmp_path / "chroma_test")
     collection_name = f"test_{uuid.uuid4().hex[:8]}"
+    import numpy as np
+
     import core.retrieval as retrieval
+    from retrieval_pipeline import ingest
+
+    class OfflineEmbedder:
+        """Exercise storage/query wiring without downloading model weights."""
+
+        def encode(self, texts, **kwargs):
+            single = isinstance(texts, str)
+            vectors = np.array([
+                [value / 255.0 for value in hashlib.sha256(text.encode()).digest()]
+                for text in ([texts] if single else texts)
+            ], dtype=np.float32)
+            return vectors[0] if single else vectors
+
+    monkeypatch.setattr(ingest, "SentenceTransformer", lambda *args, **kwargs: OfflineEmbedder())
+    monkeypatch.setattr(retrieval, "_get_embedder", lambda: OfflineEmbedder())
 
     monkeypatch.setattr(
         retrieval,

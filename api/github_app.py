@@ -383,6 +383,8 @@ def _handle_event(
         if installation_id is None or not isinstance(login, str) or not (0 < len(login) <= 128):
             raise HTTPException(status_code=400, detail="Installation metadata is incomplete")
         account_type = str(account.get("type", "Unknown"))[:32]
+        if settings.PUBLIC_ONBOARDING_ENABLED and type(account.get("id")) is not int:
+            raise HTTPException(400, "Installation account ID is required")
         if action == "created":
             with get_session() as db:
                 db.add(delivery)
@@ -396,7 +398,8 @@ def _handle_event(
                             installation_id=installation_id,
                             account_login=login,
                             account_type=account_type,
-                            tenant_id=login,
+                            account_id=str(account["id"]) if type(account.get("id")) is int else None,
+                            tenant_id=f"github:{account['id']}" if settings.PUBLIC_ONBOARDING_ENABLED else login,
                         )
                     )
                 else:
@@ -498,11 +501,17 @@ def _handle_event(
 
     base_policy = _repo_config_for_ref(pr_repo, base_sha, installation_id, tenant_id)
     if base_policy is not None:
+        delivery.apply_patch_allowed = base_policy.apply_patch
+        if delivery.apply_patch_allowed:
+            delivery.patch_base_sha = base_sha
         delivery.auto_merge_allowed = should_auto_merge(
             base_policy, merged=True, needs_human_review=False, pr_branch=pr_branch, pr_author=pr_author
         )
     debate_id = str(uuid.uuid4())
     with get_session() as db:
+        from core.tenants import reserve_review
+
+        reserve_review(db, tenant_id)
         delivery.debate_id = debate_id
         db.add(delivery)
         db.flush()

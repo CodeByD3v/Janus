@@ -60,7 +60,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -70,6 +72,17 @@ from core.observability import get_logger
 from core.path_safety import validate_repo_ref
 
 logger = get_logger(__name__)
+_immutable_workspace: ContextVar[bool] = ContextVar("immutable_gate_workspace", default=False)
+
+
+@contextmanager
+def immutable_workspace() -> Iterator[None]:
+    """Require container execution with the validated checkout mounted read-only."""
+    token = _immutable_workspace.set(True)
+    try:
+        yield
+    finally:
+        _immutable_workspace.reset(token)
 
 
 def _sandbox_root() -> Path:
@@ -170,11 +183,19 @@ def _run_containerized(
     """
     effective_timeout = timeout or settings.SANDBOX_TIMEOUT
     mount_fields = io.StringIO(newline="")
-    csv.writer(mount_fields, lineterminator="\r\n").writerow([
+    fields = [
         "type=bind", f"source={repo_dir.resolve()}", "target=/workspace",
-    ])
+    ]
+    writable_cache: list[str] = []
+    if _immutable_workspace.get():
+        fields.append("readonly")
+        writable_cache = [
+            "--env", "RUFF_NO_CACHE=1", "--env", "MYPY_CACHE_DIR=/tmp/mypy-cache",
+            "--env", "PYTHONDONTWRITEBYTECODE=1",
+        ]
+    csv.writer(mount_fields, lineterminator="\r\n").writerow(fields)
     mount = mount_fields.getvalue().removesuffix("\r\n")
-    docker_cmd = ["docker", "run", "--rm", "--network", "none", "--memory", settings.SANDBOX_MEMORY_LIMIT, "--cpus", settings.SANDBOX_CPU_LIMIT, "--pids-limit", str(settings.SANDBOX_PID_LIMIT), "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--mount", mount, "-w", "/workspace", settings.SANDBOX_IMAGE, *cmd]
+    docker_cmd = ["docker", "run", "--rm", "--network", "none", "--memory", settings.SANDBOX_MEMORY_LIMIT, "--cpus", settings.SANDBOX_CPU_LIMIT, "--pids-limit", str(settings.SANDBOX_PID_LIMIT), "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--mount", mount, *writable_cache, "-w", "/workspace", settings.SANDBOX_IMAGE, *cmd]
 
     try:
         proc = subprocess.run(
@@ -199,6 +220,8 @@ def _run(cmd: list[str], cwd: Path, timeout: int = 60) -> tuple[int, str]:
             logger.error("docker_unavailable_but_containerized_gate_enabled")
             return 1, "GATE ERROR: Docker is required but unavailable. Failing securely."
         return _run_containerized(cmd, cwd, timeout)
+    if _immutable_workspace.get():
+        return 1, "GATE ERROR: Immutable commit validation requires Docker."
     return _run_direct(cmd, cwd, timeout)
 
 

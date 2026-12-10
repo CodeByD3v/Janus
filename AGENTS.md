@@ -13,6 +13,13 @@ merge authority. It is deployed as a multi-tenant API backed by persistent
 storage, a queue-based worker, and observable infrastructure.
 
 **What is real:**
+- Opt-in patch publication with a durable manifest, atomic GitHub head-SHA
+  comparison, and a fresh containerized gate on the resulting commit before merge.
+- GitHub-owner-verified self-serve credentials, shared transactional tenant quotas,
+  Stripe subscription integration, account deletion and operator suspension.
+  Public onboarding is disabled by default; see `docs/public-onboarding.md`.
+- Container-only before/after evidence collection, repository-disjoint dataset
+  splitting and labeled quality reports via `scripts/reviewer_quality.py`.
 - Structural role asymmetry enforced via MCP tool filters (not just prompts)
 - A Reviewer whose `ISSUE_FOUND` verdict is accepted only after an exact newly
   written counterexample executes and reports a failure; otherwise the verdict
@@ -53,6 +60,8 @@ storage, a queue-based worker, and observable infrastructure.
   blocking — see `core/auto_merge.py`
 
 **What remains open or future work:**
+- Live Stripe lifecycle and patch-publication verification, operator-approved
+  public policies and GitHub Marketplace listing remain external rollout steps.
 - The root cause of the observed async event-loop stall after a failing LLM/MCP
   sequence is not confirmed. Runtime mitigation is implemented through
   `asyncio.to_thread`, bounded persistence timeouts, LLM deadlines, and bounded

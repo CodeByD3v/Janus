@@ -371,7 +371,50 @@ Run the dashboard checks with `npm test` and `npm run build` from `web/`.
 
 ### GitHub App credential isolation
 
-For multi-tenant deployments, install the App separately wherever repository access is required. Signed installation creation and deletion events maintain the tenant-to-installation registry. Redeliver the installation's creation event if a preexisting installation has no registry entry. Review deliveries resolve tenant ownership through this registry and duplicate deliveries reuse the existing debate. Repository owners, organization members, and collaborators can trigger comment-based reviews. Auto-merge requires approval from `janus.yaml` on the PR base commit, a passing review of the exact head commit, and a passing gate. A debate that produces a local patch requires a separate review of the committed changes.
+For multi-tenant deployments, install the App separately wherever repository access is required. Signed installation creation and deletion events maintain the tenant-to-installation registry. Redeliver the installation's creation event if a preexisting installation has no registry entry. Review deliveries resolve tenant ownership through this registry and duplicate deliveries reuse the existing debate. Repository owners, organization members, and collaborators can trigger comment-based reviews. Auto-merge requires approval from `janus.yaml` on the PR base commit, a passing review of the exact head commit, and a passing gate.
+
+### Apply a validated patch to a PR
+
+Opt in on the **base branch** before opening the PR:
+
+```yaml
+apply_patch: true
+auto_merge: true
+auto_merge_branches: ["fix/*"]
+auto_merge_authors: ["trusted-login"]
+```
+
+`apply_patch` and `auto_merge` default to false and are independent. Janus
+persists the proposed target file and new Python counterexamples before deleting
+the debate sandbox. Publishing uses GitHub's atomic `createCommitOnBranch`
+mutation with `expectedHeadOid`; a moved head or fork blocks the write. Janus
+downloads the resulting commit and runs the complete containerized gate again,
+with all tests required to pass. Only that published SHA is eligible for merge.
+A failed validation leaves the patch visible on the PR for human intervention.
+An ambiguous network outcome is recorded as `unknown` and is never blindly retried.
+
+`GET /debates/{id}` exposes a separate `publication` outcome with file names,
+published SHA and gate result. `merged` remains the original debate gate outcome;
+it does not assert that GitHub merged the PR. Unsupported changes, existing test
+rewrites and unrelated source/configuration edits are not published. The full
+published commit is validated again precisely because those files are excluded.
+See [public rollout instructions](docs/public-onboarding.md) for permissions and
+live verification requirements.
+
+### Public onboarding and subscriptions
+
+The Account screen supports GitHub-owner-verified sign-in, one-time API key
+issuance and rotation, monthly/concurrent usage, Stripe Checkout and Customer
+Portal, and account data deletion. API key hashes and quota reservations live in
+the database. Both API and webhook queueing reserve quotas in the same transaction
+as the new debate; rolling back enqueueing refunds the reservation. Self-serve
+tenants trigger reviews through their registered GitHub installation.
+
+Public signup is disabled by default. Configure the GitHub App OAuth callback,
+Stripe price/webhook, public policies and environment variables using
+[docs/public-onboarding.md](docs/public-onboarding.md). Marketplace listing and
+live subscription/publication smoke tests still require operator-owned accounts;
+this repository does not claim those external steps have run.
 
 Provide `GITHUB_APP_PRIVATE_KEY` through the deployment secret manager. Use `\\n` for PEM newlines on platforms that require a single-line value. Direct API requests may include a `github_installation_id` registered to their tenant. Use a static `GITHUB_TOKEN` only for a single-tenant legacy deployment without App mode.
 
