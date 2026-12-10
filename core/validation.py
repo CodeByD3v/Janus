@@ -14,6 +14,7 @@ from typing import Any
 
 from core.gate import (
     GateCheckObserver,
+    _command_detail,
     _pytest_failure_ids,
     _run,
     _timed_check,
@@ -43,7 +44,7 @@ def run_check(check: CheckConfig, repo_dir: Path) -> CheckResult:
     return CheckResult(
         check=check.name,
         passed=(returncode == 0),
-        detail=output or "clean",
+        detail=_command_detail(returncode, output),
         exit_code=returncode,
     )
 

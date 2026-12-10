@@ -345,7 +345,7 @@ Run the dashboard checks with `npm test` and `npm run build` from `web/`.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `GOOGLE_API_KEY` | Worker | — | Gemini API key |
+| `GOOGLE_API_KEY` | Gemini worker | — | Gemini API key |
 | `API_KEYS` | API | — | `key:tenant,key:tenant` — tenant-scoped API keys |
 | `ADMIN_API_KEYS` | API | empty | `key:operator,key:operator` — admin-only keys for `/admin/debates`; empty disables admin access |
 | `ALLOWED_REPO_ROOTS` | API/worker | empty | Comma-separated absolute roots allowed for local `repo_ref` values; empty fails closed |
@@ -368,6 +368,19 @@ Run the dashboard checks with `npm test` and `npm run build` from `web/`.
 | `GITHUB_APP_JWT_TTL_SECONDS` | No | `540` | Short-lived App JWT lifetime |
 | `GITHUB_TOKEN_CACHE_SKEW_SECONDS` | No | `60` | Refresh installation tokens before expiry |
 | `GITHUB_TOKEN` | Legacy only | — | Static PAT fallback when no installation ID is supplied; not used by webhook-triggered App reviews |
+
+To use a local Ollama model, start Ollama, pull a model with tool support, and
+set `OLLAMA_ENABLED=true` and `ADV_REVIEW_MODEL=ollama/<model>` (or pass
+`model_provider` as `ollama` and `model_name` in `POST /debates`). Set
+`OLLAMA_API_BASE` to an endpoint reachable from the worker. A process on the
+same host can use `http://localhost:11434`. Docker Desktop workers can use
+`http://host.docker.internal:11434`, and Kubernetes workers can use a cluster
+service address. The worker image includes LiteLLM and uses Ollama's chat
+endpoint for tool calls.
+
+Set Ollama's context length to accommodate the source, retrieved examples, and
+tool calls. If Ollama logs a context shift during review, increase the context
+length on the Ollama server. [Ollama context settings](https://docs.ollama.com/context-length)
 
 ### GitHub App credential isolation
 

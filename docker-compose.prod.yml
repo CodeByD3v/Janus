@@ -99,6 +99,9 @@ services:
       - "${DOCKER_SOCKET_GID:-1000}"
     environment:
       DATABASE_URL: "postgresql+psycopg2://janus@db:5432/janus"
+      ADV_REVIEW_MODEL: "${ADV_REVIEW_MODEL:-gemini-2.5-flash}"
+      OLLAMA_ENABLED: "${OLLAMA_ENABLED:-false}"
+      OLLAMA_API_BASE: "${OLLAMA_API_BASE:-http://localhost:11434}"
       PGPASSWORD: "${POSTGRES_PASSWORD:-janus}"
       GOOGLE_API_KEY: "${GOOGLE_API_KEY:-}"
       GOOGLE_API_KEYS: "${GOOGLE_API_KEYS:-}"

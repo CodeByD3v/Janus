@@ -394,10 +394,12 @@ async def _run_debate_inner(
                 f"{context_label} "
                 f"(sandbox at {sandbox}, quoted source):\n{json.dumps(code)}\n\n"
                 f"The repo root for your tools is: {sandbox}\n"
-                f"Review this code. If you find a real issue, write an "
-                f"executable counterexample test and run it to confirm it "
-                f"fails, then report the failure. If nothing clears the bar, "
-                f"use PASS and say 'No further issues found.' Return the JSON response from your instructions."
+                "Review this code. For a suspected defect, call write_candidate_test with the repo root above, "
+                "then call run_candidate_test with the same repo root and filename. "
+                "Report ISSUE_FOUND only when the tool result confirms a test failure. "
+                "Use INCONCLUSIVE if a suspected defect lacks a confirmed test failure. "
+                "If you find no issues, use PASS and say 'No further issues found.' "
+                "Return the JSON response from your instructions."
             )
 
             try:

@@ -255,8 +255,9 @@ def build_model_for_config(
             f"corresponding server-side env var (e.g. OPENAI_API_KEY)."
         )
 
-    # LiteLlm expects model strings like "openai/gpt-4o" or "anthropic/claude-sonnet-4-20250514"
-    litellm_model = f"{model_config.provider}/{effective_model}"
+    # Ollama's chat endpoint accepts tool declarations and tool results.
+    adapter = "ollama_chat" if provider == "ollama" else provider
+    litellm_model = f"{adapter}/{effective_model}"
 
     logger.info(
         "build_model_litellm",

@@ -50,6 +50,24 @@ def _settings_with(**overrides):
     return replace(real_settings, **overrides)
 
 
+def test_custom_gate_reports_silent_nonzero_exit(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.gate.settings", _settings_with(
+        USE_CONTAINERIZED_GATE=False, SANDBOX_WORK_ROOT=str(tmp_path),
+    ))
+    sandbox = tmp_path / "repo"
+    sandbox.mkdir()
+    (sandbox / "janus.yaml").write_text(
+        'validation:\n  checks:\n    - name: required-check\n      command: '
+        f'["{Path(sys.executable).as_posix()}", "-c", "raise SystemExit(7)"]\n',
+        encoding="utf-8",
+    )
+
+    result = run_full_gate(str(sandbox))
+
+    assert result["passed"] is False
+    assert result["checks"][0]["detail"] == "Command exited with code 7 without output."
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -508,6 +526,18 @@ class TestRunFullGate:
 
 
 class TestWriteCandidateTest:
+    def test_cannot_write_a_source_file_in_the_sandbox(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setattr("core.gate.settings", _settings_with(SANDBOX_WORK_ROOT=str(tmp_path)))
+        sandbox = tmp_path / "repo"
+        sandbox.mkdir()
+        source = sandbox / "module.py"
+        source.write_text("VALUE = 1\n", encoding="utf-8")
+
+        result = write_candidate_test(str(sandbox), str(source), "VALUE = 2\n")
+
+        assert "tests directory" in result["error"]
+        assert source.read_text(encoding="utf-8") == "VALUE = 1\n"
+
     def test_creates_file(self, tmp_path: Path) -> None:
         repo = _make_clean_repo(tmp_path)
         result = write_candidate_test(

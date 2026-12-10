@@ -69,7 +69,7 @@ from typing import Any
 
 from core.config import settings
 from core.observability import get_logger
-from core.path_safety import validate_repo_ref
+from core.path_safety import looks_like_path_traversal, validate_repo_ref
 
 logger = get_logger(__name__)
 _immutable_workspace: ContextVar[bool] = ContextVar("immutable_gate_workspace", default=False)
@@ -223,6 +223,12 @@ def _run(cmd: list[str], cwd: Path, timeout: int = 60) -> tuple[int, str]:
     if _immutable_workspace.get():
         return 1, "GATE ERROR: Immutable commit validation requires Docker."
     return _run_direct(cmd, cwd, timeout)
+
+
+def _command_detail(exit_code: int, output: str) -> str:
+    if output.strip():
+        return output
+    return "clean" if exit_code == 0 else f"Command exited with code {exit_code} without output."
 
 
 _PYTEST_FAILURE_RE = re.compile(r"^FAILED\s+(.+?)(?:\s+-\s+.*)?$")
@@ -406,7 +412,7 @@ def run_linter(repo_dir: str, target_file: str | None = None) -> dict:
         code, out = _run(["ruff", "check", target_file], cwd=Path(repo_dir))
     else:
         code, out = _run(["ruff", "check", "."], cwd=Path(repo_dir))
-    return {"check": "linter", "passed": code == 0, "detail": out or "clean"}
+    return {"check": "linter", "passed": code == 0, "detail": _command_detail(code, out)}
 
 
 def run_type_check(repo_dir: str, target_file: str | None = None) -> dict:
@@ -465,7 +471,7 @@ def run_type_check(repo_dir: str, target_file: str | None = None) -> dict:
         code, out = _run(
             ["mypy", "--ignore-missing-imports", "."], cwd=Path(repo_dir)
         )
-    return {"check": "type_check", "passed": code == 0, "detail": out or "clean"}
+    return {"check": "type_check", "passed": code == 0, "detail": _command_detail(code, out)}
 
 
 def run_tests(repo_dir: str) -> dict:
@@ -506,7 +512,7 @@ def run_tests(repo_dir: str) -> dict:
     return {
         "check": "tests",
         "passed": code == 0,
-        "detail": out or "clean",
+        "detail": _command_detail(code, out),
         "failure_ids": _pytest_failure_ids(out) if code == 1 else [],
     }
 
@@ -539,7 +545,7 @@ def run_security_scan(repo_dir: str, target_file: str | None = None) -> dict:
         code, out = _run(
             ["bandit", "-q", "-r", ".", "-x", "./tests"], cwd=Path(repo_dir)
         )
-    return {"check": "security_scan", "passed": code == 0, "detail": out or "clean"}
+    return {"check": "security_scan", "passed": code == 0, "detail": _command_detail(code, out)}
 
 
 GateCheckObserver = Callable[[int, str, dict[str, Any] | None], None]
@@ -683,14 +689,21 @@ def run_full_gate(
 
 def _resolve_candidate_test_path(repo_dir: str, filename: str) -> Path | None:
     """Resolve where a Reviewer-written counterexample test lives, with
-    path-traversal protection. Returns None if filename tries to escape
-    the sandbox. Shared by write_candidate_test and run_candidate_test so
+    path-traversal protection. Returns None unless the target is a file
+    path within the sandbox's tests directory. Shared by both tools so
     both agree on the exact same path — they must never drift apart, or
     "run the file I just wrote" silently runs the wrong file.
     """
-    repo_path = Path(repo_dir).resolve()
-    target = (repo_path / "tests" / filename).resolve()
-    if not target.is_relative_to(repo_path):
+    if looks_like_path_traversal(filename):
+        return None
+    try:
+        tests_dir = Path(repo_dir).resolve() / "tests"
+        if tests_dir.is_symlink():
+            return None
+        target = (tests_dir / filename).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if target == tests_dir or not target.is_relative_to(tests_dir):
         return None
     return target
 
@@ -722,7 +735,7 @@ def write_candidate_test(repo_dir: str, filename: str, content: str) -> dict:
         }
     target = _resolve_candidate_test_path(repo_dir, filename)
     if target is None:
-        return {"error": "Path traversal denied: target must be inside the sandbox"}
+        return {"error": "Path traversal denied: target must be under the sandbox's tests directory"}
 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content)
@@ -765,7 +778,7 @@ def run_candidate_test(repo_dir: str, filename: str, *, include_failure_ids: boo
         return {
             "check": "candidate_test",
             "passed": False,
-            "detail": "Path traversal denied: target must be inside the sandbox",
+            "detail": "Path traversal denied: target must be under the sandbox's tests directory",
         }
     if not target.exists():
         return {
@@ -787,7 +800,7 @@ def run_candidate_test(repo_dir: str, filename: str, *, include_failure_ids: boo
     result = {
         "check": "candidate_test",
         "passed": code == 0,
-        "detail": out or "clean",
+        "detail": _command_detail(code, out),
     }
     if include_failure_ids:
         prefix = relative_path.as_posix() + "::"

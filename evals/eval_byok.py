@@ -144,7 +144,7 @@ def test_build_model_for_config_ollama(monkeypatch):
     assert model is mock_litellm_instance
     assert index == -1
     mock_litellm_class.assert_called_once_with(
-        model="ollama/qwen2.5-coder:7b", api_base="http://localhost:11434"
+        model="ollama_chat/qwen2.5-coder:7b", api_base="http://localhost:11434"
     )
 
 # ---------------------------------------------------------------------------
