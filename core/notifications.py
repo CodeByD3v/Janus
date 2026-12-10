@@ -400,6 +400,7 @@ def notify_debate_outcome(
     tenant_id: str | None = None,
     commit_sha: str | None = None,
     needs_human_review: bool = False,
+    patch_published: bool = False,
 ) -> dict[str, Any]:
 
     """Fire optional notification side effects for a completed debate.
@@ -417,17 +418,25 @@ def notify_debate_outcome(
     if not (pr_repo and (pr_number or commit_sha)) and not (webhook_url or settings.DEFAULT_WEBHOOK_URL):
         return {}
 
-    summary = format_debate_summary(debate_id, merged, rounds, final_gate)
     report: dict[str, Any] = {}
+    if merged:
+        review_event, description = "APPROVE", "Janus review approved"
+    elif needs_human_review:
+        review_event, description = "COMMENT", "Janus needs a human review"
+    else:
+        review_event, description = "REQUEST_CHANGES", "Janus requests changes"
 
     if pr_repo and pr_number:
-        # Determine the review verdict for the Reviews API.
-        if merged:
-            review_event = "APPROVE"
-        elif needs_human_review:
-            review_event = "COMMENT"
-        else:
-            review_event = "REQUEST_CHANGES"
+        lines = [f"### {description}"]
+        if patch_published:
+            lines.append("Janus published a proposed fix to this pull request.")
+        latest = rounds[-1] if rounds else {}
+        if not merged and latest.get("reviewer_verdict") != "PASS":
+            finding = _clean_llm_text(latest.get("reviewer_final_answer"))
+            if finding:
+                snippet = " ".join(finding.split())[:_SUMMARY_SNIPPET_CHARS]
+                lines.append(f"> {snippet}")
+        summary = "\n\n".join(lines)
 
         # Try formal PR review first; fall back to plain comment.
         review_posted = submit_github_pr_review(
@@ -454,7 +463,6 @@ def notify_debate_outcome(
             from api.github_app import post_commit_status
 
             state = "success" if merged else "failure"
-            description = "Janus review passed" if merged else "Janus review found issues"
             report["status_posted"] = post_commit_status(
                 pr_repo=pr_repo,
                 commit_sha=commit_sha,
@@ -474,7 +482,7 @@ def notify_debate_outcome(
                 "debate_id": debate_id,
                 "merged": merged,
                 "round_count": len(rounds),
-                "summary": summary,
+                "summary": format_debate_summary(debate_id, merged, rounds, final_gate),
             },
         )
     report["delivered"] = (

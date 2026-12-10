@@ -271,7 +271,7 @@ def _post_ack_comment(
             response = client.post(
                 url,
                 headers=headers,
-                json={"body": "Janus adversarial code review started."},
+                json={"body": "Janus started reviewing this pull request."},
             )
         if response.status_code >= 300:
             logger.warning("github_ack_comment_failed", status_code=response.status_code)

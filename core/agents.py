@@ -232,6 +232,9 @@ Concretely:
   can silently never execute if you only rely on run_tests. A critique
   with no confirmed-failing run_candidate_test result is not admissible
   — discard it rather than raise vague prose.
+- Write the counterexample as a Python pytest file with a distinct name
+  beginning with test_. For a non-Python target, use the repository's configured
+  runtime or compiler from the pytest file and assert the relevant outcome.
 - If you find nothing that clears this bar, say so plainly: "No further
   issues found." Do not manufacture a critique to seem thorough.
 - You cannot edit the Patcher's source file. You can only sandbox copies,

@@ -480,6 +480,7 @@ class Worker:
                 notification_passed = result.merged
                 notification_gate = result.final_gate
                 notification_needs_human_review = result.needs_human_review
+                patch_published = False
                 if getattr(result, "proposed_files", None):
                     from core.patch_publication import publication_summary, publish_and_validate
 
@@ -494,7 +495,9 @@ class Worker:
                         )
                         patch_publish.summary["result"] = (publication or {}).get("status", "unavailable")
                         if publication:
-                            notification_sha = publication.get("published_sha") or commit_sha
+                            published_sha = publication.get("published_sha")
+                            patch_published = bool(published_sha)
+                            notification_sha = published_sha or commit_sha
                             notification_gate = publication.get("gate") or {"passed": False, "checks": []}
                         notification_passed = merge_sha is not None
                         # A real failed gate calls for changes. A proposal that
@@ -519,6 +522,7 @@ class Worker:
                             tenant_id=tenant_id,
                             commit_sha=notification_sha,
                             needs_human_review=notification_needs_human_review,
+                            patch_published=patch_published,
                         )
                         delivered = report.get("delivered", False)
                         publish.summary["delivery"] = "Delivered" if delivered else "Delivery failed"

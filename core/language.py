@@ -14,6 +14,7 @@ _EXTENSION_MAP = {
     ".cs": "C#",
     ".cpp": "C++",
     ".c": "C",
+    ".h": "C/C++ header",
     ".swift": "Swift",
     ".php": "PHP",
 }
