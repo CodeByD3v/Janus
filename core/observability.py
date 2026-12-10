@@ -22,7 +22,7 @@ import os
 import sys
 import threading
 from collections.abc import MutableMapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from core.sanitizer import sanitize_dict
@@ -323,6 +323,16 @@ metrics = MetricsRegistry()
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class ProviderTokenUsage:
+    """Token counts reported by a provider for one model response."""
+
+    input_tokens: int
+    output_tokens: int
+    cached_input_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
 @dataclass
 class LLMCallStats:
     """Stats for a single LLM call, for per-debate cost aggregation."""
@@ -334,6 +344,9 @@ class LLMCallStats:
     # Which pool key (by index, never the raw key — GAP 15) served this
     # call, so usage/cost skew across keys is visible per debate.
     key_index: int | None = None
+    agent_role: str | None = None
+    round_number: int | None = None
+    provider_calls: tuple[ProviderTokenUsage, ...] = ()
 
 
 class CostTracker:
@@ -392,4 +405,19 @@ class CostTracker:
                 "total_output_tokens": self.total_output_tokens,
                 "total_cost_usd": round(self.total_cost_usd, 6),
                 "calls_per_key": self.calls_per_key,
+                "peak_provider_prompt_tokens": max(
+                    (call.input_tokens for turn in self.calls for call in turn.provider_calls),
+                    default=None,
+                ),
+                "turn_usage": [
+                    {
+                        "agent": turn.agent_role,
+                        "round": turn.round_number,
+                        "input_tokens": turn.input_tokens,
+                        "output_tokens": turn.output_tokens,
+                        "source": "provider" if turn.provider_calls else "estimated",
+                        "provider_calls": [asdict(call) for call in turn.provider_calls],
+                    }
+                    for turn in self.calls
+                ],
             }

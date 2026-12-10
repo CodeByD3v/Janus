@@ -411,6 +411,8 @@ async def _run_debate_inner(
                     cost_tracker=cost_tracker,
                     key_index=reviewer_key_index,
                     rebuild_on_rate_limit=_rebuild_reviewer,
+                    agent_role="reviewer",
+                    round_number=round_num,
                 )
             finally:
                 await close_agent_toolsets(reviewer_agent)
@@ -627,6 +629,8 @@ async def _run_debate_inner(
                         cost_tracker=cost_tracker,
                         key_index=patcher_key_index,
                         rebuild_on_rate_limit=_rebuild_patcher,
+                        agent_role="patcher",
+                        round_number=round_num,
                     )
                     patcher_key_index = next_key_index  # type: ignore
                 except RuntimeError as e:

@@ -11,13 +11,15 @@ from typing import cast
 import pytest
 from google.adk.events import Event
 from google.adk.runners import InMemoryRunner
-from google.genai.types import Content, FunctionCall, Part
+from google.adk.sessions import InMemorySessionService
+from google.genai.types import Content, FunctionCall, GenerateContentResponseUsageMetadata, Part
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import core.orchestrator as orchestrator
 from core.agents import _build_reviewer_toolset, close_agent_toolsets
 from core.config import settings as real_settings
+from core.observability import CostTracker
 from core.orchestrator import _ask
 
 
@@ -50,6 +52,9 @@ class _NeverRunner:
 class _CircuitBreaker:
     def allow_request(self):
         return True
+
+    def record_success(self):
+        pass
 
     def record_failure(self):
         pass
@@ -141,15 +146,19 @@ def test_stdio_toolset_keeps_cleanup_on_its_owner_after_a_failed_turn(capfd):
     assert "Error during MCP" not in capfd.readouterr().err
 
 def test_llm_turn_returns_only_final_visible_model_text(monkeypatch: pytest.MonkeyPatch):
-    def event(*parts, role="model", partial=False):
-        return Event(author="reviewer", content=Content(role=role, parts=list(parts)), partial=partial)
+    def event(*parts, role="model", partial=False, usage=None):
+        return Event(author="reviewer", content=Content(role=role, parts=list(parts)), partial=partial,
+                     usage_metadata=usage)
 
     class Runner:
         async def run_async(self, **kwargs):
-            yield event(Part(text="Preparing a tool call"), Part(function_call=FunctionCall(name="check")))
+            yield event(Part(text="Preparing a tool call"), Part(function_call=FunctionCall(name="check")),
+                        usage=GenerateContentResponseUsageMetadata(prompt_token_count=100, candidates_token_count=12))
             yield event(Part(text="Partial answer"), partial=True)
             yield event(Part(text="Earlier response"))
-            yield event(Part(text="Internal model reasoning", thought=True), Part(text="PASS"), Part(text=" confirmed"))
+            yield event(Part(text="Internal model reasoning", thought=True), Part(text="PASS"), Part(text=" confirmed"),
+                        usage=GenerateContentResponseUsageMetadata(prompt_token_count=220, candidates_token_count=5,
+                                                                   cached_content_token_count=60))
             yield event(Part(text="Internal trailing thought", thought=True))
             yield event(Part(text="User content"), role="user")
 
@@ -158,5 +167,43 @@ def test_llm_turn_returns_only_final_visible_model_text(monkeypatch: pytest.Monk
             pass
 
     monkeypatch.setattr(orchestrator, "_circuit_breaker", Breaker())
-    text, *_ = asyncio.run(_ask(cast(InMemoryRunner, Runner()), "session", "user", "request", max_retries=1))
+    tracker = CostTracker()
+    text, *_ = asyncio.run(_ask(cast(InMemoryRunner, Runner()), "session", "user", "request", max_retries=1,
+                              cost_tracker=tracker, agent_role="reviewer", round_number=2))
     assert text == "PASS confirmed"
+    usage = tracker.to_dict()
+    assert (usage["total_input_tokens"], usage["total_output_tokens"], usage["peak_provider_prompt_tokens"]) == (320, 17, 220)
+    assert usage["turn_usage"][0]["agent"] == "reviewer"
+    assert usage["turn_usage"][0]["round"] == 2
+    assert usage["turn_usage"][0]["provider_calls"][1]["cached_input_tokens"] == 60
+
+
+def test_llm_retry_uses_a_fresh_session_without_the_failed_prompt(monkeypatch: pytest.MonkeyPatch):
+    class Runner:
+        app_name = "retry-test"
+
+        def __init__(self):
+            self.session_service = InMemorySessionService()
+            self.sessions_used = []
+
+        async def run_async(self, *, session_id, **kwargs):
+            self.sessions_used.append(session_id)
+            if len(self.sessions_used) == 1:
+                raise TimeoutError("provider did not respond")
+            yield Event(author="reviewer", content=Content(role="model", parts=[Part(text="PASS")]))
+
+    async def scenario():
+        runner = Runner()
+        initial = await runner.session_service.create_session(app_name=runner.app_name, user_id="user")
+        text, _, returned_session, _ = await _ask(
+            cast(InMemoryRunner, runner), initial.id, "user", "Review this source", max_retries=2,
+        )
+        assert text == "PASS"
+        assert returned_session != initial.id
+        assert runner.sessions_used == [initial.id, returned_session]
+        assert await runner.session_service.get_session(
+            app_name=runner.app_name, user_id="user", session_id=initial.id,
+        ) is None
+
+    monkeypatch.setattr(orchestrator, "_circuit_breaker", _CircuitBreaker())
+    asyncio.run(scenario())

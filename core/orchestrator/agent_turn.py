@@ -11,7 +11,7 @@ from google.adk.runners import InMemoryRunner
 from google.genai import types as genai_types
 
 from core.llm_client import extract_retry_delay, get_key_pool, is_rate_limit_error
-from core.observability import CostTracker, LLMCallStats, get_logger, metrics
+from core.observability import CostTracker, LLMCallStats, ProviderTokenUsage, get_logger, metrics
 
 logger = get_logger(__name__)
 
@@ -35,6 +35,8 @@ async def _ask(
     max_retries: int = 5,
     key_index: int | None = None,
     rebuild_on_rate_limit: Callable[[], Awaitable[tuple[InMemoryRunner, str, int]]] | None = None,
+    agent_role: str | None = None,
+    round_number: int | None = None,
 ) -> tuple[str, InMemoryRunner, str, int | None]:
     """Send a message to an agent and collect its final visible response.
 
@@ -69,6 +71,7 @@ async def _ask(
 
     message = genai_types.Content(role="user", parts=[genai_types.Part(text=text)])
     last_exception: Exception | None = None
+    provider_calls: list[ProviderTokenUsage] = []
 
     for attempt in range(1, max_retries + 1):
         try:
@@ -85,7 +88,21 @@ async def _ask(
                     session_id=current_session_id,
                     new_message=current_message,
                 ):
-                    if event.partial or not event.is_final_response():
+                    if event.partial:
+                        continue
+                    usage = getattr(event, "usage_metadata", None)
+                    prompt_tokens = getattr(usage, "prompt_token_count", None)
+                    if (
+                        usage is not None and isinstance(prompt_tokens, int) and prompt_tokens > 0
+                        and (not event.content or event.content.role == "model")
+                    ):
+                        provider_calls.append(ProviderTokenUsage(
+                            input_tokens=prompt_tokens,
+                            output_tokens=usage.candidates_token_count or 0,
+                            cached_input_tokens=usage.cached_content_token_count,
+                            reasoning_tokens=usage.thoughts_token_count,
+                        ))
+                    if not event.is_final_response():
                         continue
                     if not event.content or event.content.role != "model":
                         continue
@@ -107,10 +124,8 @@ async def _ask(
             _circuit_breaker.record_success()
 
             if cost_tracker:
-                # Approximate token counts from text length (rough heuristic)
-                # Real token counts would come from the API response metadata
-                input_tokens = len(text) // 4
-                output_tokens = len(final_text) // 4
+                input_tokens = sum(call.input_tokens for call in provider_calls) if provider_calls else len(text) // 4
+                output_tokens = sum(call.output_tokens for call in provider_calls) if provider_calls else len(final_text) // 4
                 cost_tracker.record_call(
                     LLMCallStats(
                         input_tokens=input_tokens,
@@ -118,6 +133,9 @@ async def _ask(
                         estimated_cost_usd=0.0,  # Would be calculated from model pricing
                         duration_seconds=duration,
                         key_index=key_index,
+                        agent_role=agent_role,
+                        round_number=round_number,
+                        provider_calls=tuple(provider_calls),
                     )
                 )
 
@@ -176,6 +194,19 @@ async def _ask(
                     await asyncio.sleep(backoff)
                 if not _circuit_breaker.allow_request():
                     break
+                if not rotated:
+                    # ADK has already appended the failed request to the old
+                    # session. Each Janus turn includes the current source and
+                    # evidence, so a fresh session can retry it once without
+                    # carrying a duplicate prompt or incomplete tool exchange.
+                    previous_session_id = session_id
+                    fresh_session = await runner.session_service.create_session(
+                        app_name=runner.app_name, user_id=user_id,
+                    )
+                    session_id = fresh_session.id
+                    await runner.session_service.delete_session(
+                        app_name=runner.app_name, user_id=user_id, session_id=previous_session_id,
+                    )
 
     raise RuntimeError(
         f"LLM call failed after {max_retries} attempts. Last error: {last_exception}"
