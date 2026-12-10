@@ -16,7 +16,7 @@ from google.genai.types import Content, FunctionCall, Part
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import core.orchestrator as orchestrator
-from core.agents import close_agent_toolsets
+from core.agents import _build_reviewer_toolset, close_agent_toolsets
 from core.config import settings as real_settings
 from core.orchestrator import _ask
 
@@ -112,6 +112,33 @@ def test_async_tool_close_is_bounded():
         return started.is_set()
 
     assert asyncio.run(scenario()) is True
+
+
+def test_stdio_toolset_keeps_cleanup_on_its_owner_after_a_failed_turn(capfd):
+    async def scenario():
+        toolset = _build_reviewer_toolset()
+
+        async def failing_turn():
+            tools = await toolset.get_tools()
+            names = {tool.name for tool in tools}
+            assert "write_candidate_test" in names
+            assert "run_full_gate" not in names
+            raise RuntimeError("model request failed")
+
+        try:
+            with pytest.raises(RuntimeError, match="model request failed"):
+                await asyncio.wait_for(failing_turn(), timeout=30)
+        finally:
+            await close_agent_toolsets(_Agent(toolset))
+
+        # The separate close caller should neither be canceled nor leave the
+        # cached session behind when the toolset is used again.
+        tools = await asyncio.wait_for(toolset.get_tools(), timeout=30)
+        assert tools
+        await close_agent_toolsets(_Agent(toolset))
+
+    asyncio.run(scenario())
+    assert "Error during MCP" not in capfd.readouterr().err
 
 def test_llm_turn_returns_only_final_visible_model_text(monkeypatch: pytest.MonkeyPatch):
     def event(*parts, role="model", partial=False):

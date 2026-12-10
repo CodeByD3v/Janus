@@ -1091,6 +1091,18 @@ authorization remain independent of the credential-provider seam.
 
 ## 4. Async lifecycle hardening — mitigation implemented
 
+**December 10, 2026 Linux diagnosis.** The published Linux image reproduced the
+stuck debate rows with two rejected model calls and a request-timeout fixture.
+All three debates stayed `running` through the 95-second observation window,
+while the event loop continued updating heartbeats. The pinned ADK/MCP session
+entered AnyIO cancel scopes during the model stream, then Janus closed it from
+a different asyncio task. On Linux this canceled the debate before it reached
+final-state persistence. An isolated same-task cleanup finished cleanly, while
+the cross-task variant raised `CancelledError`. Janus now keeps session startup
+and teardown in a dedicated owner task across retries and model calls. This
+explains the reproduced stuck rows. The historical hypothesis that the whole
+event loop stopped remains unverified.
+
 The original `_persist_session_end` observation remains documented below as a
 historical diagnostic finding whose root cause is not confirmed. The runtime
 mitigates the known event-loop blocking paths: persistence, worker queue claims,
@@ -1241,10 +1253,13 @@ validation, and file filtering without contacting GitHub.
 
 A screenshot-backed live test recorded Janus catching the
 `normalize_name(None)` defect, patching it over three rounds, passing the
-gate, and auto-merging. Live failure-path coverage remains open for rejected
-patches, gate failures, `REQUEST_CHANGES`, and refused merges. Those runs
-require an installed test App, a dedicated test repository, and a reachable
-webhook endpoint.
+gate, and auto-merging. A separate private test App run relayed captured GitHub
+delivery payloads to local Janus while the public test webhook was offline.
+The container gate rejected both an invalid PR and an inadequate proposed fix.
+GitHub recorded changes-requested reviews and failure statuses for both. GitHub
+returned HTTP 403 when the read-only-contents App attempted to merge a third PR
+whose gate had passed. This covers the GitHub API and worker outcomes. A live
+public-webhook delivery on the target deployment is still pending.
 
 ### Fine-tuning the Reviewer and the implemented data boundary
 The target architecture, once ready, is three layers:
@@ -1351,8 +1366,8 @@ Phase 1 (Reviewer-first)
 | Area | Remaining evidence or decision |
 |---|---|
 | Release and recovery | Repeat the local Compose rollout and PostgreSQL rollback checks on the deployment host against a copy of the deployed database. Verify that host’s Docker socket group and dedicated sandbox directory. Validate Kubernetes on the target cluster with its RWX storage and dedicated worker node pool. |
-| GitHub App | Exercise denied or rejected outcomes in an installed test App, including a failed gate, `REQUEST_CHANGES`, and a refused merge. Preserve the live happy-path evidence already recorded. |
-| Worker reliability | Capture the intermittent MCP stall with process and thread diagnostics. Heartbeat probes, bounded calls, and stale-session recovery mitigate the symptoms. |
+| GitHub App | Recheck delivery through the target deployment's public webhook. The private test App run covered a rejected proposal, failed gate, `REQUEST_CHANGES`, and HTTP 403 merge refusal. |
+| Worker reliability | Validate the MCP task-ownership fix and multiple workers on the target deployment after restoring SCP/SSH access. A local three-worker run with PostgreSQL and shared Chroma processed 12 unique debates and performed 12 retrieval queries. |
 | Retrieval and scaling | The worker owns the persistent retrieval store. Before adding worker processes or concurrent ingestion against it, validate a supported Chroma topology. Expand the curated retrieval corpus and evaluate it against representative repositories. |
 | Calibration and training | Container-only before/after evidence collection, repository-disjoint training/retrieval exports, and human-labeled quality reports are implemented in `scripts/reviewer_quality.py`. Supply audited cases and representative clean/buggy traffic before growing the 25-example seed or tuning thresholds. No model training, weights, or external benchmark coverage are claimed. |
 | Apply-and-merge | Base-policy opt-in, persisted proposals, atomic head-SHA publication, and a fresh gate on the published SHA are implemented. Validate against an installed test App; reconcile ambiguous writes manually. Multi-file patches and existing test rewrites remain outside publication scope. |

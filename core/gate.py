@@ -781,7 +781,7 @@ def run_candidate_test(repo_dir: str, filename: str, *, include_failure_ids: boo
     # needs the file argument relative to (or resolvable from) that cwd.
     relative_path = target.relative_to(Path(repo_dir).resolve())
     code, out = _run(
-        ["pytest", str(relative_path), "-o", "pythonpath=.", "-q"],
+        ["pytest", relative_path.as_posix(), "-o", "pythonpath=.", "-q"],
         cwd=Path(repo_dir),
     )
     result = {

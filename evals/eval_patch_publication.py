@@ -214,3 +214,35 @@ def test_worker_only_merges_the_validated_published_sha(proposed, monkeypatch, v
         assert merges[0]["commit_sha"] == NEW
     assert reports[0]["commit_sha"] == NEW
     assert reports[0]["merged"] is validated
+    assert reports[0]["needs_human_review"] is False
+
+
+@pytest.mark.parametrize("inconclusive", [False, True])
+def test_worker_distinguishes_failed_gate_from_inconclusive_review(proposed, monkeypatch, inconclusive):
+    import core.github_materializer as materializer
+    import core.notifications as notifications
+    import core.orchestrator as orchestrator
+    import core.worker as worker
+    from core.orchestrator.models import DebateResult, RoundLog
+
+    verdict = "INCONCLUSIVE" if inconclusive else "PASS"
+    gate = None if inconclusive else {"passed": False, "checks": [{"check": "tests", "passed": False}]}
+    result = DebateResult(merged=False, reviewer_verdict=verdict, needs_human_review=inconclusive,
+                          rounds=[RoundLog(0, "", "review", {}, reviewer_verdict=verdict)], final_gate=gate)
+    with database.get_session() as db:
+        db.get(DebateSession, "debate").merged = False
+    monkeypatch.setattr(worker, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
+    monkeypatch.setattr(materializer, "materialize_github_repo", lambda *a, **k: proposed)
+    monkeypatch.setattr(materializer, "cleanup_materialized_repo", lambda *a: None)
+
+    async def debate(**kwargs):
+        return result
+
+    monkeypatch.setattr(orchestrator, "run_debate", debate)
+    reviews = []
+    monkeypatch.setattr(notifications, "submit_github_pr_review", lambda *a, **k: reviews.append(k["event"]) or True)
+    import api.github_app as github_app
+
+    monkeypatch.setattr(github_app, "post_commit_status", lambda **kwargs: True)
+    asyncio.run(worker.Worker()._run_debate("debate"))
+    assert reviews == (["COMMENT"] if inconclusive else ["REQUEST_CHANGES"])

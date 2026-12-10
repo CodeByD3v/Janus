@@ -556,15 +556,14 @@ and [docs/RUNBOOK.md](docs/RUNBOOK.md) for operations.
 
 ## Known Limitations
 
-- Automated GitHub App coverage uses mocked GitHub calls. One successful live
-  run is documented by screenshots. Live coverage is still needed for a
-  rejected patch, a failed gate, a `REQUEST_CHANGES` review, and a refused merge.
-- The root cause of an observed async event-loop stall after a failing LLM/MCP
-  sequence is not confirmed. Persistence and blocking worker operations are
-  mitigated with `asyncio.to_thread` and bounded timeouts; LLM streams have
-  deadlines; and MCP teardown is bounded with shielded cleanup. A persistent
-  terminal plus `py-spy` is still needed to finish third-party MCP diagnosis;
-  see `docs/Roadmap.md` §3–§4.
+- The private GitHub App smoke test covered a rejected patch, a failed gate,
+  `REQUEST_CHANGES`, and a refused merge. Captured GitHub events were relayed to
+  local Janus because the public test webhook was offline. Reviews and statuses
+  were verified on GitHub, with the gate running in Docker.
+- Linux `py-spy` profiling reproduced debates left `running`: cross-task MCP
+  teardown canceled the debate before it could persist its final status. The
+  stdio session now opens and closes in one owner task. The older report of
+  a full event-loop freeze remains unconfirmed. See `docs/Roadmap.md` §4.
 - Seed retrieval store has 25 examples — quality improves as it grows.
 - `MAX_ROUNDS` and circuit-breaker thresholds are configurable and instrumented
   for calibration, but are not auto-tuned or validated against production
@@ -574,5 +573,5 @@ and [docs/RUNBOOK.md](docs/RUNBOOK.md) for operations.
 - Prose `ISSUE_FOUND` critiques without executable failing evidence are now
   rejected and normalized to `INCONCLUSIVE`; their rejected/confirmed counts
   remain observable through metrics.
-- The async event-loop root cause and live GitHub/Kubernetes infrastructure
-  validation remain external-infrastructure work.
+- Target deployment validation with multiple workers and a live webhook, and
+  live Kubernetes validation, remain open.

@@ -45,6 +45,7 @@ from mcp import StdioServerParameters
 
 from core.config import ModelConfig, settings
 from core.llm_client import build_model_for_config
+from core.mcp_lifecycle import OwnedStdioToolset
 from core.observability import get_logger
 
 logger = get_logger(__name__)
@@ -86,7 +87,7 @@ def _build_toolset(tool_filter: list[str]) -> MCPToolset:
     Toolsets own stdio subprocesses and sessions. Keeping them per-agent
     prevents concurrent debates from sharing one subprocess or teardown path.
     """
-    return MCPToolset(
+    return OwnedStdioToolset(
         connection_params=StdioConnectionParams(
             server_params=StdioServerParameters(
                 command=sys.executable,

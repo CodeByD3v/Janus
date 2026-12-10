@@ -479,6 +479,7 @@ class Worker:
                 notification_sha = commit_sha
                 notification_passed = result.merged
                 notification_gate = result.final_gate
+                notification_needs_human_review = result.needs_human_review
                 if getattr(result, "proposed_files", None):
                     from core.patch_publication import publication_summary, publish_and_validate
 
@@ -496,6 +497,10 @@ class Worker:
                             notification_sha = publication.get("published_sha") or commit_sha
                             notification_gate = publication.get("gate") or {"passed": False, "checks": []}
                         notification_passed = merge_sha is not None
+                        # A real failed gate calls for changes. A proposal that
+                        # never reached its published gate needs human review.
+                        if not notification_passed and not (publication and publication.get("gate")):
+                            notification_needs_human_review = True
 
                 if (pr_repo and (pr_number or commit_sha)) or webhook_url or settings.DEFAULT_WEBHOOK_URL:
                     with workflow.node(
@@ -513,7 +518,7 @@ class Worker:
                             installation_id=github_installation_id,
                             tenant_id=tenant_id,
                             commit_sha=notification_sha,
-                            needs_human_review=result.needs_human_review or not notification_passed,
+                            needs_human_review=notification_needs_human_review,
                         )
                         delivered = report.get("delivered", False)
                         publish.summary["delivery"] = "Delivered" if delivered else "Delivery failed"
