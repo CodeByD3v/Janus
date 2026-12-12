@@ -1,4 +1,4 @@
-# Janus — Adversarial Code Review with GitHub App Auto-Merge
+# Janus — Adversarial Code Review
 
 <div align="center">
     <img alt="Janus" src="https://github.com/user-attachments/assets/925849f9-1ab4-4a39-be99-0c264601a5ba" />
@@ -392,6 +392,19 @@ length on the Ollama server. [Ollama context settings](https://docs.ollama.com/c
 
 For multi-tenant deployments, install the App separately wherever repository access is required. Signed installation creation and deletion events maintain the tenant-to-installation registry. Redeliver the installation's creation event if a preexisting installation has no registry entry. Review deliveries resolve tenant ownership through this registry and duplicate deliveries reuse the existing debate. Repository owners, organization members, and collaborators can trigger comment-based reviews. Auto-merge requires approval from `janus.yaml` on the PR base commit, a passing review of the exact head commit, and a passing gate.
 
+### Choose when Janus reviews a PR
+
+Set `trigger: automatic` in `janus.yaml` on the PR's base branch to review
+same-repository PRs when they open, reopen, receive commits, or become ready for
+review. Drafts wait until they are ready. `trigger: manual` is the default and
+uses `/janus review`. The comment command also works in automatic mode.
+Automatic review, patch publication, and auto-merge are separate opt-ins.
+
+GitHub reviews identify the selected source file, explain the behavior and
+impact of confirmed findings, and describe a suggested change. Janus anchors
+the finding inline when it can confirm an added line on the reviewed commit.
+The review body carries the finding if GitHub cannot place it inline.
+
 ### Apply a validated patch to a PR
 
 Opt in on the **base branch** before opening the PR:
@@ -410,7 +423,9 @@ mutation with `expectedHeadOid`; a moved head or fork blocks the write. Janus
 downloads the resulting commit and runs the complete containerized gate again,
 with all tests required to pass. Only that published SHA is eligible for merge.
 A failed validation leaves the patch visible on the PR for human intervention.
-An ambiguous network outcome is recorded as `unknown` and is never blindly retried.
+If GitHub's response is lost, the worker checks the PR head against the durable
+proposal and runs the same validation on a matching commit. The worker uses
+read-only reconciliation and stops if it cannot confirm the proposed commit.
 
 `GET /debates/{id}` exposes a separate `publication` outcome with file names,
 published SHA and gate result. `merged` remains the original debate gate outcome;

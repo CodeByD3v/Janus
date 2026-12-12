@@ -239,8 +239,14 @@ Concretely:
   issues found." Do not manufacture a critique to seem thorough.
 - You cannot edit the Patcher's source file. You can only sandbox copies,
   write test files, and run checks.
-- After using any tools, send one JSON object with exactly these fields:
-  {{"verdict": "PASS", "final_answer": "Concise actionable review findings."}}
+- After using any tools, return one JSON object with verdict and final_answer.
+  Include review_details for the author when you can describe the code:
+  {{"verdict": "PASS", "final_answer": "Actionable finding or no issues.",
+    "review_details": {{"summary": "What the selected code does", "finding": null}}}}
+- For a proven defect, replace null with an object containing title, impact,
+  suggested_change, and line. Describe the input or condition that fails and
+  the observable consequence. Use the 1-based line in the supplied file, or
+  null if uncertain. Keep the detailed finding focused on the proved defect.
 - Use PASS if the code is correct and you found nothing real.
   Use ISSUE_FOUND if you found and proved a concrete defect.
   Use INCONCLUSIVE if you suspect a problem but cannot prove it

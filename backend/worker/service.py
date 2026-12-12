@@ -27,6 +27,7 @@ import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 
 from backend.runtime.config import settings
 from backend.runtime.observability import get_logger
@@ -56,6 +57,8 @@ class Worker:
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._semaphore = asyncio.Semaphore(settings.WORKER_MAX_CONCURRENT)
         self._last_sweep_at: datetime | None = None
+        self._last_recovery_poll = float("-inf")
+        self._recovery_task: asyncio.Task[None] | None = None
         # Resolve heartbeat path: use the configured path, but on Windows
         # fall back to a tempdir-based path since /tmp doesn't exist.
         configured = settings.WORKER_HEARTBEAT_FILE
@@ -116,6 +119,7 @@ class Worker:
 
         while self.running:
             try:
+                await self._poll_publication_recovery()
                 await self._poll_cycle()
             except Exception:
                 logger.error("worker_poll_error", exc_info=True)
@@ -251,6 +255,23 @@ class Worker:
 
         task = asyncio.create_task(self._run_debate(session_id))
         self._active_tasks.add(task)
+
+    async def _poll_publication_recovery(self) -> None:
+        if (not settings.USE_CONTAINERIZED_GATE or len(self._active_tasks) >= settings.WORKER_MAX_CONCURRENT
+                or (self._recovery_task is not None and not self._recovery_task.done())):
+            return
+        now = monotonic()
+        if now - self._last_recovery_poll < 5:
+            return
+        self._last_recovery_poll = now
+        from backend.github.publication import due_publication
+        from backend.worker.publication_recovery import recover_and_report
+
+        session_id = await asyncio.to_thread(due_publication)
+        if session_id is None:
+            return
+        self._recovery_task = asyncio.create_task(asyncio.to_thread(recover_and_report, session_id))
+        self._active_tasks.add(self._recovery_task)
 
     async def _run_debate(self, session_id: str) -> None:
         """Run a claimed debate within the worker's concurrency limit."""

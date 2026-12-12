@@ -132,11 +132,14 @@ A successful gate authorizes only that SHA for the GitHub merge endpoint. Human
 review requirements still block publication and merge. Branch protection can still
 reject a merge. Review outcome and publication outcome are separate API fields.
 
-`publishing` after a crash and `unknown` after a transport failure need manual
-reconciliation. Inspect the PR commit history and the debate ID in the commit
-message. Do not reset the row or resend the mutation without checking GitHub.
-This conservative failure mode can leave a valid patch unmerged, never silently
-merge an unverified replacement commit.
+Workers resume interrupted publications after the active worker's lease
+expires. A lost GitHub response queues immediate reconciliation. The worker
+checks that the current PR head is a direct child of the reviewed SHA and that
+its publication message, changed paths, and file bytes match the stored
+proposal. It revalidates that exact commit before reporting success or trying an
+opted-in merge. If bounded read retries cannot confirm a match, Janus marks the
+publication blocked and leaves the PR open. A subsequent review can propose a
+new fix for the current head.
 
 Before public launch, run the workflow in an installed test App and Stripe test
 mode: ownership denial, revoked keys, concurrent quota exhaustion, moved PR head,

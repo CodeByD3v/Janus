@@ -418,10 +418,10 @@ def test_notify_posts_pr_comment_when_pr_reference_given(monkeypatch):
 
         mock_post.assert_called_once()
         assert "pulls/7/reviews" in mock_post.call_args[0][0]
-        assert mock_post.call_args.kwargs["json"] == {
-            "event": "APPROVE",
-            "body": "### Janus review approved\n\nJanus published a proposed fix to this pull request.",
-        }
+        payload = mock_post.call_args.kwargs["json"]
+        assert payload["event"] == "APPROVE"
+        assert "Fix published" in payload["body"]
+        assert "internal-check" not in payload["body"]
 
 
 def test_notify_posts_webhook_when_url_given():
@@ -687,3 +687,48 @@ def test_format_debate_summary_end_to_end_leak_regression():
     assert "AttributeError" not in summary
     assert "Missing names need an explicit default." in summary
     assert "Return an empty string for missing names." in summary
+
+
+@pytest.mark.parametrize("line,head,reject_inline,expect_inline", [
+    (2, "a", False, True), (1, "a", False, False),
+    (2, "b", False, False), (2, "a", True, True),
+])
+def test_pr_review_shows_code_finding_and_only_anchors_added_lines(
+    monkeypatch, line, head, reject_inline, expect_inline,
+):
+    monkeypatch.setattr("backend.notifications.service.settings", _settings_with(GITHUB_TOKEN="fake-token"))
+    sha = "a" * 40
+    finding = {
+        "summary": "The helper returns the request limit.",
+        "finding": {"title": "Preserve the requested limit", "impact": "A limit of 5 returns 0.",
+                    "suggested_change": "Return the supplied limit.", "line": line},
+    }
+    rounds = [{"round_num": 0, "reviewer_verdict": "ISSUE_FOUND", "review_details": finding}]
+    head_response = MagicMock()
+    head_response.json.return_value = {"head": {"sha": head * 40}}
+    files_response = MagicMock()
+    files_response.json.return_value = [
+        {"filename": "src/limits.py", "patch": "@@ -1,2 +1,2 @@\n def limit(value):\n-    return value\n+    return 0"},
+    ]
+    with (
+        patch("backend.github.review_comments.requests.get",
+              side_effect=lambda url, **_: files_response if url.endswith("/files") else head_response),
+        patch("backend.notifications.service.requests.post") as post,
+        patch("backend.github.statuses.post_commit_status", return_value=True),
+    ):
+        post.side_effect = [MagicMock(status_code=422), MagicMock(status_code=200)] if reject_inline else None
+        post.return_value = MagicMock(status_code=200)
+        result = notify_debate_outcome(
+            "demo", False, rounds, {"checks": [{"name": "internal gate"}]},
+            pr_repo="owner/repo", pr_number=7, commit_sha=sha, target_file="src/limits.py",
+        )
+    assert result["review_posted"]
+    payload = post.call_args_list[0].kwargs["json"]
+    assert payload["commit_id"] == sha and payload["event"] == "REQUEST_CHANGES"
+    assert "What changed" in payload["body"] and "A limit of 5 returns 0." in payload["body"]
+    assert "Suggested change" in payload["body"] and "internal gate" not in payload["body"]
+    assert ("comments" in payload) is expect_inline
+    if expect_inline:
+        assert payload["comments"][0]["line"] == 2 and payload["comments"][0]["side"] == "RIGHT"
+    if reject_inline:
+        assert post.call_count == 2 and "comments" not in post.call_args.kwargs["json"]

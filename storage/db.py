@@ -129,6 +129,10 @@ def run_migrations() -> None:
     logger.info("running_migrations", database_url=_sanitize_url(settings.DATABASE_URL))
     additive_columns = {
         "github_installations": {"account_id": "VARCHAR(32)"},
+        "patch_publications": {
+            "recovery_at": "BIGINT",
+            "recovery_attempts": "INTEGER NOT NULL DEFAULT 0",
+        },
         "github_webhook_deliveries": {
             "auto_merge_allowed": "BOOLEAN NOT NULL DEFAULT FALSE",
             "apply_patch_allowed": "BOOLEAN NOT NULL DEFAULT FALSE",
@@ -148,6 +152,7 @@ def run_migrations() -> None:
             "patch_diff": "TEXT",
             "patch_final_answer": "TEXT",
             "reviewer_final_answer": "TEXT",
+            "review_details_json": "TEXT",
             "reviewer_verdict": "VARCHAR(32)",
             "repo_context_signals_json": "TEXT",
             "stop_reason": "VARCHAR(64)",

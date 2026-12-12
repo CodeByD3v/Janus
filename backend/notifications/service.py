@@ -60,6 +60,7 @@ from urllib.parse import urlparse
 import requests
 
 from backend.github.credentials import github_headers
+from backend.github.review_comments import InlineComment, format_review, inline_payload
 from backend.notifications.webhook_transport import PinnedIPAdapter
 from backend.runtime.config import settings
 from backend.runtime.observability import get_logger
@@ -199,6 +200,9 @@ def submit_github_pr_review(
     event: str,
     installation_id: int | None = None,
     tenant_id: str | None = None,
+    *,
+    commit_sha: str | None = None,
+    inline: InlineComment | None = None,
 ) -> bool:
     """Submit a formal Pull Request Review via GitHub's Reviews API.
 
@@ -233,15 +237,22 @@ def submit_github_pr_review(
         )
         return False
 
-    url = f"{settings.GITHUB_API_URL}/repos/{pr_repo}/pulls/{pr_number}/reviews"
+    pull_url = f"{settings.GITHUB_API_URL.rstrip('/')}/repos/{pr_repo}/pulls/{pr_number}"
+    url = f"{pull_url}/reviews"
+    timeout = settings.NOTIFICATION_TIMEOUT_SECONDS
+    payload: dict[str, Any] = {"body": body, "event": event}
+    if commit_sha:
+        payload["commit_id"] = commit_sha
+    if commit_sha and inline:
+        comment = inline_payload(pull_url, headers, commit_sha, inline, timeout)
+        if comment:
+            payload["comments"] = [comment]
 
     try:
-        resp = requests.post(
-            url,
-            json={"body": body, "event": event},
-            headers=headers,
-            timeout=settings.NOTIFICATION_TIMEOUT_SECONDS,
-        )
+        resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
+        if resp.status_code == 422 and "comments" in payload:
+            fallback = {key: value for key, value in payload.items() if key != "comments"}
+            resp = requests.post(url, json=fallback, headers=headers, timeout=timeout)
         if resp.status_code >= 300:
             logger.warning(
                 "github_pr_review_failed",
@@ -401,6 +412,7 @@ def notify_debate_outcome(
     commit_sha: str | None = None,
     needs_human_review: bool = False,
     patch_published: bool = False,
+    target_file: str | None = None,
 ) -> dict[str, Any]:
 
     """Fire optional notification side effects for a completed debate.
@@ -427,16 +439,10 @@ def notify_debate_outcome(
         review_event, description = "REQUEST_CHANGES", "Janus requests changes"
 
     if pr_repo and pr_number:
-        lines = [f"### {description}"]
-        if patch_published:
-            lines.append("Janus published a proposed fix to this pull request.")
-        latest = rounds[-1] if rounds else {}
-        if not merged and latest.get("reviewer_verdict") != "PASS":
-            finding = _clean_llm_text(latest.get("reviewer_final_answer"))
-            if finding:
-                snippet = " ".join(finding.split())[:_SUMMARY_SNIPPET_CHARS]
-                lines.append(f"> {snippet}")
-        summary = "\n\n".join(lines)
+        summary, inline = format_review(
+            description, rounds, target_file=target_file, approved=merged,
+            patch_published=patch_published, allow_inline=bool(commit_sha),
+        )
 
         # Try formal PR review first; fall back to plain comment.
         review_posted = submit_github_pr_review(
@@ -446,6 +452,8 @@ def notify_debate_outcome(
             event=review_event,
             installation_id=installation_id,
             tenant_id=tenant_id,
+            commit_sha=commit_sha,
+            inline=inline,
         )
         report.update(review_state=review_event, review_posted=review_posted)
         if not review_posted:

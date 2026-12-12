@@ -52,6 +52,15 @@ def test_agent_response_fields_keep_code_and_public_answer_separate():
 def test_ambiguous_or_unstructured_review_is_rejected(response):
     assert parse_agent_output(response, ReviewOutput) is None
 
+
+def test_bad_review_display_metadata_preserves_a_structured_verdict():
+    output = parse_agent_output(
+        '{"verdict":"ISSUE_FOUND","final_answer":"Wrong return value.","review_details":"invalid"}',
+        ReviewOutput,
+    )
+    assert output is not None and output.verdict == ReviewerVerdict.ISSUE_FOUND
+    assert output.review_details is None
+
 # ---------------------------------------------------------------------------
 # ReviewerVerdict Enum
 # ---------------------------------------------------------------------------

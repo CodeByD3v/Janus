@@ -31,7 +31,12 @@ from backend.runtime.config import settings
 from backend.runtime.observability import get_logger
 from backend.sandbox.path_safety import looks_like_path_traversal
 from storage.db import get_session, github_installation_tenant
-from storage.models import DebateSession, GithubInstallation, GithubWebhookDelivery
+from storage.models import (
+    DebateSession,
+    GithubInstallation,
+    GithubWebhookDelivery,
+    PatchPublication,
+)
 from storage.workflow import record_queued_entry
 
 logger = get_logger(__name__)
@@ -120,17 +125,6 @@ def _get_primary_target_file(
     return None
 
 
-def _repo_trigger_is_automatic(
-    pr_repo: str,
-    commit_sha: str | None,
-    installation_id: int | None = None,
-    tenant_id: str | None = None,
-) -> bool:
-    """Read janus.yaml at the reviewed ref and require trigger: automatic."""
-    policy = _repo_config_for_ref(pr_repo, commit_sha, installation_id, tenant_id)
-    return policy is not None and policy.trigger == "automatic"
-
-
 def _repo_config_for_ref(
     pr_repo: str, commit_sha: str | None, installation_id: int | None, tenant_id: str | None
 ) -> RepoConfig | None:
@@ -157,6 +151,43 @@ def _repo_config_for_ref(
         return None
 
 
+def _is_janus_publication(
+    repo: str, number: int, installation: int | None, tenant: str, sha: str, data: dict[str, Any],
+) -> bool:
+    """Ignore an automatic delivery for a patch Janus published on the same PR."""
+    sender = data.get("sender")
+    slug = settings.GITHUB_APP_SLUG.casefold()
+    if slug and isinstance(sender, dict) and str(sender.get("login") or "").casefold() == f"{slug}[bot]":
+        return True
+
+    prior = data.get("before")
+    prior = prior if isinstance(prior, str) and _COMMIT_SHA_RE.fullmatch(prior) else None
+    session, publication = DebateSession.__table__.c, PatchPublication.__table__.c
+    with get_session() as db:
+        rows = db.query(publication.session_id, publication.published_sha, session.commit_sha).join(
+            DebateSession, session.id == publication.session_id,
+        ).filter(
+            session.pr_repo == repo, session.pr_number == number,
+            session.github_installation_id == installation, session.tenant_id == tenant,
+            or_(
+                publication.published_sha == sha,
+                (session.commit_sha == prior) & publication.status.in_(("publishing", "unknown")),
+            ),
+        ).all()
+    if any(row.published_sha == sha for row in rows):
+        return True
+    if not rows:
+        return False
+    commit = _github_get(f"/repos/{repo}/commits/{sha}", installation_id=installation, tenant_id=tenant)
+    if not isinstance(commit, dict) or commit.get("sha") != sha:
+        return False
+    message = (commit.get("commit") or {}).get("message", "")
+    parents = [parent.get("sha") for parent in commit.get("parents", [])]
+    return parents == [prior] and any(
+        message.rstrip("\n") == f"[Janus] Apply validated fix ({row.session_id})" for row in rows
+    )
+
+
 def _post_review_pending(
     pr_repo: str,
     commit_sha: str,
@@ -173,30 +204,6 @@ def _post_review_pending(
         installation_id=installation_id,
         tenant_id=tenant_id,
     )
-
-
-def _post_ack_comment(
-    pr_repo: str,
-    pr_number: int,
-    installation_id: int | None = None,
-    tenant_id: str | None = None,
-) -> None:
-    """Post a non-blocking acknowledgment comment on the pull request."""
-    headers = _github_headers(installation_id, tenant_id)
-    if headers is None:
-        return
-    url = f"{settings.GITHUB_API_URL.rstrip('/')}/repos/{pr_repo}/issues/{pr_number}/comments"
-    try:
-        with httpx.Client(timeout=10.0) as client:
-            response = client.post(
-                url,
-                headers=headers,
-                json={"body": "Janus started reviewing this pull request."},
-            )
-        if response.status_code >= 300:
-            logger.warning("github_ack_comment_failed", status_code=response.status_code)
-    except Exception as exc:
-        logger.warning("github_api_exception_posting_comment", error=str(exc))
 
 
 @github_router.post("/webhook")
@@ -376,8 +383,10 @@ def _handle_event(
             pr_branch = head.get("ref")
             pr_author = (pr_data.get("user") or {}).get("login")
 
-    elif x_github_event == "pull_request" and action in ("opened", "synchronize"):
+    elif x_github_event == "pull_request" and action in ("opened", "synchronize", "reopened", "ready_for_review"):
         pr = data.get("pull_request", {})
+        if not isinstance(pr, dict):
+            return {"status": "ignored"}
         pr_repo = data.get("repository", {}).get("full_name")
         pr_number = pr.get("number")
         commit_sha = (pr.get("head") or {}).get("sha")
@@ -407,19 +416,21 @@ def _handle_event(
         logger.warning("fork_pr_ignored", pr_repo=pr_repo, pr_number=pr_number, head=head_repo)
         return {"status": "fork_pr_ignored"}
 
-    if not manual_trigger and not _repo_trigger_is_automatic(
-        pr_repo, commit_sha, installation_id, tenant_id
-    ):
-        logger.info("github_automatic_trigger_not_enabled", pr_repo=pr_repo, pr_number=pr_number)
-        return {"status": "automatic_trigger_disabled"}
+    if not manual_trigger and pr.get("draft") is True:
+        return {"status": "draft_ignored"}
+    base_policy = _repo_config_for_ref(pr_repo, base_sha, installation_id, tenant_id)
+    if not manual_trigger:
+        if base_policy is None or base_policy.trigger != "automatic":
+            return {"status": "automatic_trigger_disabled"}
+        if action == "synchronize" and _is_janus_publication(
+            pr_repo, pr_number, installation_id, tenant_id, commit_sha, data,
+        ):
+            return {"status": "janus_publication_ignored"}
 
-    target_file = _get_primary_target_file(
-        pr_repo, pr_number, installation_id, tenant_id
-    )
+    target_file = _get_primary_target_file(pr_repo, pr_number, installation_id, tenant_id)
     if not target_file:
         return {"status": "no_supported_source_file"}
 
-    base_policy = _repo_config_for_ref(pr_repo, base_sha, installation_id, tenant_id)
     if base_policy is not None:
         delivery.apply_patch_allowed = base_policy.apply_patch
         if delivery.apply_patch_allowed:
@@ -459,7 +470,6 @@ def _handle_event(
         pr_number=pr_number,
         target_file=target_file,
     )
-    _post_ack_comment(pr_repo, pr_number, installation_id, tenant_id)
     if commit_sha:
         _post_review_pending(pr_repo, commit_sha, installation_id, tenant_id)
     return {"status": "review_queued", "debate_id": debate_id}

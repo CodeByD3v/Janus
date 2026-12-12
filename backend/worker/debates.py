@@ -158,6 +158,9 @@ async def execute_debate(session_id: str, *, worker_id: str) -> None:
                     "skipped" if publication and publication["status"] == "proposed" else "failed"
                 )
                 patch_publish.summary["result"] = (publication or {}).get("status", "unavailable")
+                if publication and publication["status"] in {"publishing", "unknown", "published"}:
+                    patch_publish.status = "skipped"
+                    return
                 if publication:
                     published_sha = publication.get("published_sha")
                     patch_published = bool(published_sha)
@@ -187,6 +190,7 @@ async def execute_debate(session_id: str, *, worker_id: str) -> None:
                     commit_sha=notification_sha,
                     needs_human_review=notification_needs_human_review,
                     patch_published=patch_published,
+                    target_file=target_file,
                 )
                 delivered = report.get("delivered", False)
                 publish.summary["delivery"] = "Delivered" if delivered else "Delivery failed"

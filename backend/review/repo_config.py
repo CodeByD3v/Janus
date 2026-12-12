@@ -32,7 +32,7 @@ class RepoConfig:
     # Phase 7 — auto-merge configuration
     auto_merge: bool = False  # Must be explicitly opted in
     apply_patch: bool = False  # Publish validated fixes; separate base-branch opt-in
-    trigger: str = "manual"  # "manual" (only /janus review) | "automatic" (on PR open/sync)
+    trigger: str = "manual"  # Manual comments or automatic PR events
     auto_merge_branches: list[str] = field(default_factory=list)  # e.g. ["dependabot/*"]
     auto_merge_authors: list[str] = field(default_factory=list)  # Trusted authors for auto-merge
 
@@ -107,6 +107,9 @@ class RepoConfig:
             raise ValueError("auto_merge must be a boolean")
         if type(raw.get("apply_patch", False)) is not bool:
             raise ValueError("apply_patch must be a boolean")
+        trigger = raw.get("trigger", "manual")
+        if trigger not in ("manual", "automatic"):
+            raise ValueError("trigger must be manual or automatic")
 
         return cls(
             checks=checks,
@@ -116,7 +119,7 @@ class RepoConfig:
             model_name=model_section.get("name", ""),
             auto_merge=bool(raw.get("auto_merge", False)),
             apply_patch=raw.get("apply_patch", False),
-            trigger=raw.get("trigger", "manual"),
+            trigger=trigger,
             auto_merge_branches=[str(b) for b in auto_merge_branches],
             auto_merge_authors=[str(a) for a in auto_merge_authors],
         )

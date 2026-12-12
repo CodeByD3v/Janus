@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import httpx
@@ -86,7 +87,7 @@ def test_publish_exact_sha_gate_and_never_publish_twice(proposed, monkeypatch):
 def test_racing_head_blocks_publication(proposed, monkeypatch, head, error):
     requests = mock_github(monkeypatch, head=head, error=error)
     assert publication.publish_and_validate("debate") is None
-    assert publication.publication_summary("debate")["status"] == "blocked"
+    assert publication.publication_summary("debate")["status"] == ("unknown" if error else "blocked")
     assert len(requests) == (4 if error else 1)
 
 
@@ -250,3 +251,104 @@ def test_worker_distinguishes_failed_gate_from_inconclusive_review(proposed, mon
     monkeypatch.setattr(statuses, "post_commit_status", lambda **kwargs: True)
     asyncio.run(worker.Worker()._run_debate("debate"))
     assert reviews == (["COMMENT"] if inconclusive else ["REQUEST_CHANGES"])
+
+
+def recovery_github(monkeypatch, *, lost_response=False, landed=True, unrelated=False, extra_file=False):
+    observed = {"posts": 0, "head": OLD if lost_response or not landed else NEW}
+    original_client = httpx.Client
+
+    def respond(request):
+        if request.method == "POST":
+            observed["posts"] += 1
+            if landed:
+                observed["head"] = NEW
+            raise httpx.ReadTimeout("response lost", request=request)
+        if "/commits/" in request.url.path:
+            files = [{"filename": "a.py", "status": "modified"}]
+            if extra_file:
+                files.append({"filename": "other.py", "status": "modified"})
+            return httpx.Response(200, json={
+                "sha": NEW,
+                "parents": [{"sha": OLD}],
+                "commit": {"message": "Manual edit" if unrelated else "[Janus] Apply validated fix (debate)\n"},
+                "files": files,
+            })
+        if request.url.path.endswith("/contents/janus.yaml"):
+            return httpx.Response(200, json={"sha": "trusted"})
+        return httpx.Response(200, json={
+            "state": "open",
+            "head": {"sha": observed["head"], "ref": "feature", "repo": {"full_name": "owner/repo"}},
+            "base": {"sha": BASE, "ref": "main", "repo": {"full_name": "owner/repo"}},
+        })
+
+    monkeypatch.setattr(
+        publication.httpx, "Client", lambda **_: original_client(transport=httpx.MockTransport(respond)),
+    )
+    return observed
+
+
+def test_lost_write_response_recovers_exact_sha_without_resending(proposed, monkeypatch):
+    observed = recovery_github(monkeypatch, lost_response=True)
+    assert publication.publish_and_validate("debate") is None
+    assert publication.publication_summary("debate")["status"] == "unknown"
+    assert publication.recover_next_publication() == "debate"
+    assert publication.publication_summary("debate")["status"] == "validated"
+    assert publication.publication_summary("debate")["published_sha"] == NEW
+    assert publication.recover_next_publication() is None
+    assert observed["posts"] == 1
+
+
+@pytest.mark.parametrize("status,recorded_sha", [("publishing", None), ("published", NEW)])
+def test_resumes_after_worker_crash(proposed, monkeypatch, status, recorded_sha):
+    observed = recovery_github(monkeypatch)
+    with database.get_session() as db:
+        row = db.get(PatchPublication, "debate")
+        row.status = status
+        row.published_sha = recorded_sha
+        row.recovery_at = 200
+    monkeypatch.setattr(publication, "time", lambda: 199)
+    assert publication.recover_next_publication() is None
+    monkeypatch.setattr(publication, "time", lambda: 201)
+    assert publication.recover_next_publication() == "debate"
+    assert publication.publication_summary("debate")["status"] == "validated"
+    assert observed["posts"] == 0
+
+
+@pytest.mark.parametrize("unrelated,extra_file,wrong_bytes", [
+    (True, False, False), (False, True, False), (False, False, True),
+])
+def test_recovery_never_approves_unrelated_or_altered_head(proposed, monkeypatch, unrelated, extra_file, wrong_bytes):
+    observed = recovery_github(monkeypatch, lost_response=True, unrelated=unrelated, extra_file=extra_file)
+    if wrong_bytes:
+        (proposed / "a.py").write_bytes(b"unexpected")
+    assert publication.publish_and_validate("debate") is None
+    assert publication.recover_next_publication() == "debate"
+    expected = "validation_failed" if wrong_bytes else "blocked"
+    assert publication.publication_summary("debate")["status"] == expected
+    assert observed["posts"] == 1
+
+
+def test_missing_commit_exhausts_read_only_retries(proposed, monkeypatch):
+    observed = recovery_github(monkeypatch, lost_response=True, landed=False)
+    clock = [100]
+    monkeypatch.setattr(publication, "time", lambda: clock[0])
+    assert publication.publish_and_validate("debate") is None
+    for _ in publication._RETRY_DELAYS:
+        assert publication.recover_next_publication() is None
+        assert publication.due_publication() is None
+        clock[0] += 100
+    assert publication.recover_next_publication() == "debate"
+    assert publication.publication_summary("debate")["status"] == "blocked"
+    assert observed["posts"] == 1
+
+
+def test_only_one_worker_recovers_a_due_publication(proposed, monkeypatch):
+    observed = recovery_github(monkeypatch, lost_response=True)
+    assert publication.publish_and_validate("debate") is None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(publication.recover_next_publication, ["debate", "debate"]))
+
+    assert outcomes.count("debate") == 1 and outcomes.count(None) == 1
+    assert publication.publication_summary("debate")["status"] == "validated"
+    assert observed["posts"] == 1

@@ -6,11 +6,40 @@ import json
 import re
 from typing import Any, TypeVar
 
-from pydantic import BaseModel, ConfigDict, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 
 from backend.review.orchestrator.models import ReviewerVerdict
 
 _JSON_FENCE = re.compile(r"^```json[ \t]*\r?\n(.*?)\r?\n```[ \t]*$", re.IGNORECASE | re.MULTILINE | re.DOTALL)
+
+
+class ReviewFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: StrictStr = Field(min_length=1, max_length=180)
+    impact: StrictStr = Field(min_length=1, max_length=1000)
+    suggested_change: StrictStr = Field(min_length=1, max_length=600)
+    line: StrictInt | None = Field(default=None, ge=1)
+
+    @field_validator("line", mode="before")
+    @classmethod
+    def usable_line(cls, value: Any) -> int | None:
+        return value if type(value) is int and value > 0 else None
+
+
+class ReviewDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    summary: StrictStr = Field(min_length=1, max_length=700)
+    finding: ReviewFinding | None = None
 
 
 class ReviewOutput(BaseModel):
@@ -18,6 +47,18 @@ class ReviewOutput(BaseModel):
 
     verdict: ReviewerVerdict
     final_answer: StrictStr
+    review_details: ReviewDetails | None = None
+
+    @field_validator("review_details", mode="before")
+    @classmethod
+    def optional_author_details(cls, value: Any) -> ReviewDetails | None:
+        if value is None:
+            return None
+        try:
+            return ReviewDetails.model_validate(value)
+        except ValidationError:
+            # Display metadata must not override a valid, evidence-backed verdict.
+            return None
 
 
 class PatchOutput(BaseModel):

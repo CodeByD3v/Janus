@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -19,6 +20,7 @@ from sqlalchemy.orm import sessionmaker
 
 import storage.db
 from api import github_app
+from backend.review.repo_config import RepoConfig
 from storage.models import DebateSession, GithubInstallation
 
 
@@ -38,14 +40,14 @@ def test_automatic_trigger_requires_janus_config(monkeypatch):
         "content": base64.b64encode(config.encode()).decode(),
     }
     monkeypatch.setattr(github_app, "_github_get", lambda *args, **kwargs: resource)
-    assert github_app._repo_trigger_is_automatic("owner/repo", "a" * 40) is True
+    assert github_app._repo_config_for_ref("owner/repo", "a" * 40, None, None).trigger == "automatic"
 
     manual_resource = {
         "encoding": "base64",
         "content": base64.b64encode(b"trigger: manual\n").decode(),
     }
     monkeypatch.setattr(github_app, "_github_get", lambda *args, **kwargs: manual_resource)
-    assert github_app._repo_trigger_is_automatic("owner/repo", "a" * 40) is False
+    assert github_app._repo_config_for_ref("owner/repo", "a" * 40, None, None).trigger == "manual"
 
 
 def test_primary_target_file_skips_traversal_and_unsupported_files(monkeypatch):
@@ -98,7 +100,17 @@ def test_ingress_rejects_bad_signatures_non_objects_and_oversized_bodies(monkeyp
     assert send(b" " * 17).status_code == 413
 
 
-def test_signed_delivery_enqueues_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("action", "draft", "base_mode", "generated", "expected"), [
+    ("opened", False, "automatic", False, "review_queued"),
+    ("comment", False, "manual", False, "review_queued"),
+    ("synchronize", False, "automatic", False, "review_queued"),
+    ("reopened", False, "automatic", False, "review_queued"),
+    ("ready_for_review", False, "automatic", False, "review_queued"),
+    ("opened", True, "automatic", False, "draft_ignored"),
+    ("opened", False, "manual", False, "automatic_trigger_disabled"),
+    ("synchronize", False, "automatic", True, "janus_publication_ignored"),
+])
+def test_signed_delivery_enqueues_once(tmp_path, monkeypatch, action, draft, base_mode, generated, expected):
     secret = "fixture-secret"
     engine = create_engine(f"sqlite:///{tmp_path / 'webhooks.db'}")
     monkeypatch.setattr(storage.db, "_engine", engine)
@@ -108,39 +120,61 @@ def test_signed_delivery_enqueues_once(tmp_path, monkeypatch):
         db.add(GithubInstallation(installation_id=7, account_login="owner", account_type="User", tenant_id="tenant-a"))
 
     monkeypatch.setattr(github_app, "settings", replace(github_app.settings, GITHUB_WEBHOOK_SECRET=secret))
-    monkeypatch.setattr(github_app, "_repo_trigger_is_automatic", lambda *_: True)
     monkeypatch.setattr(github_app, "_get_primary_target_file", lambda *_: "src/main.py")
-    monkeypatch.setattr(github_app, "_repo_config_for_ref", lambda *_: None)
-    acknowledgements = []
-    monkeypatch.setattr(github_app, "_post_ack_comment", lambda *_: acknowledgements.append(True))
-    monkeypatch.setattr(github_app, "_post_review_pending", lambda *_: None)
+    def policy(_repo, revision, *_args):
+        assert revision == "b" * 40
+        return RepoConfig(trigger=base_mode)
+
+    monkeypatch.setattr(github_app, "_repo_config_for_ref", policy)
+    if generated:
+        monkeypatch.setattr(
+            github_app, "settings", replace(github_app.settings, GITHUB_APP_SLUG="janus-test"),
+        )
+    statuses = []
+    monkeypatch.setattr(github_app, "_post_review_pending", lambda *_: statuses.append(True))
     app = FastAPI()
     app.include_router(github_app.github_router)
     sha = "a" * 40
-    body = json.dumps({
-        "action": "opened",
+    pr = {
+        "number": 42,
+        "title": "Update greeting",
+        "draft": draft,
+        "head": {"repo": {"full_name": "owner/repo"}, "sha": sha},
+        "base": {"repo": {"full_name": "owner/repo"}, "sha": "b" * 40},
+    }
+    event = "issue_comment" if action == "comment" else "pull_request"
+    payload = {
+        "action": "created" if event == "issue_comment" else action,
+        "sender": {"login": "janus-test[bot]" if generated else "alice"},
         "installation": {"id": 7},
         "repository": {"full_name": "owner/repo"},
-        "pull_request": {
-            "number": 42,
-            "title": "Update greeting",
-            "head": {"repo": {"full_name": "owner/repo"}, "sha": sha},
-            "base": {"repo": {"full_name": "owner/repo"}, "sha": "b" * 40},
-        },
-    }).encode()
+    }
+    if event == "issue_comment":
+        payload["issue"] = {"number": 42, "pull_request": {}}
+        payload["comment"] = {"body": "/janus review", "author_association": "OWNER"}
+        monkeypatch.setattr(github_app, "_github_get", lambda *_args, **_kwargs: pr)
+    else:
+        payload["pull_request"] = pr
+    body = json.dumps(payload).encode()
     headers = {
         "X-GitHub-Delivery": "sample-delivery",
-        "X-GitHub-Event": "pull_request",
+        "X-GitHub-Event": event,
         "X-Hub-Signature-256": "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest(),
     }
     with TestClient(app) as client:
         first = client.post("/github/webhook", content=body, headers=headers).json()
         second = client.post("/github/webhook", content=body, headers=headers).json()
-    assert first["status"] == "review_queued"
-    assert second == {"status": "duplicate_delivery", "debate_id": first["debate_id"]}
-    assert acknowledgements == [True]
-    with storage.db.get_session() as db:
-        debate = db.query(DebateSession).one()
-        assert debate.commit_sha == sha
-        assert debate.tenant_id == "tenant-a"
+    assert first["status"] == expected
+    if expected == "review_queued":
+        assert second == {"status": "duplicate_delivery", "debate_id": first["debate_id"]}
+        assert statuses == [True]
+        with storage.db.get_session() as db:
+            debate = db.query(DebateSession).one()
+            assert debate.commit_sha == sha
+            assert debate.tenant_id == "tenant-a"
+    else:
+        assert second == first
+        assert statuses == []
+        with storage.db.get_session() as db:
+            assert db.query(DebateSession).count() == 0
     engine.dispose()

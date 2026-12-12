@@ -38,7 +38,7 @@ from backend.review.orchestrator.verdict import _build_patch_diff
 from backend.runtime import diagnostics
 from backend.runtime.config import ModelConfig, settings
 from backend.runtime.observability import CostTracker, get_logger, metrics
-from backend.runtime.sanitizer import clean_llm_text
+from backend.runtime.sanitizer import clean_llm_text, sanitize_dict
 from backend.sandbox.gate import run_full_gate
 from backend.sandbox.path_safety import looks_like_path_traversal, validate_repo_ref
 from backend.sandbox.workspace import sandbox_copy
@@ -293,11 +293,8 @@ async def _run_debate_inner(
         round_num: int,
         code: str,
         is_initial: bool,
-    ) -> tuple[str, ReviewerVerdict, list, dict]:
-        """Build a fresh Reviewer, call it, parse its verdict.
-
-        Returns (reviewer_text, verdict, examples, repo_context_dict).
-        """
+    ) -> tuple[str, ReviewerVerdict, list, dict, dict | None]:
+        """Return the verdict, context and optional author-facing review details."""
         with workflow.node(
             f"r{round_num}.context", "context", "Review context", round_num=round_num,
             parents=(parent("trigger" if is_initial else f"r{round_num}.gate"),),
@@ -427,9 +424,10 @@ async def _run_debate_inner(
                 review_step.summary["reason"] = "Structured response unavailable"
             verdict = answer.verdict if answer else ReviewerVerdict.INCONCLUSIVE
             final_answer = clean_llm_text(answer.final_answer) if answer else ""
+            details = sanitize_dict(answer.review_details.model_dump()) if answer and answer.review_details else None
             review_step.summary["verdict"] = verdict.value
             review_step.detail["final_answer"] = final_answer
-            return final_answer, verdict, examples, repo_ctx
+            return final_answer, verdict, examples, repo_ctx, details
 
     # ===================================================================
     # PHASE 1: Initial Review (Reviewer goes first on existing code)
@@ -440,7 +438,7 @@ async def _run_debate_inner(
     logger.info("round_started", debate_id=debate_id, round_num=0, phase="initial_review")
 
     try:
-        reviewer_text, verdict, examples, repo_context = await _run_reviewer(
+        reviewer_text, verdict, examples, repo_context, review_details = await _run_reviewer(
             round_num=0, code=current_code, is_initial=True
         )
         diagnostics.trace("after_initial_review", debate_id=debate_id, verdict=verdict.value)
@@ -472,6 +470,7 @@ async def _run_debate_inner(
         patch_text="",  # No Patcher ran yet
         reviewer_text=reviewer_text,
         reviewer_final_answer=reviewer_text,
+        review_details=review_details,
         gate_result={},  # No gate ran yet
         reviewer_verdict=verdict.value,
         retrieved_example_ids=[ex.get("id", "") for ex in examples],
@@ -683,7 +682,7 @@ async def _run_debate_inner(
             pre_existing_tests = await asyncio.to_thread(_test_snapshot, sandbox)
 
             try:
-                reviewer_text, verdict, examples, repo_context = await _run_reviewer(
+                reviewer_text, verdict, examples, repo_context, review_details = await _run_reviewer(
                     round_num=round_num, code=current_code, is_initial=False
                 )
             except RuntimeError as e:
@@ -736,6 +735,7 @@ async def _run_debate_inner(
                 patch_diff=patch_diff,
                 reviewer_text=reviewer_text,
                 reviewer_final_answer=reviewer_text,
+                review_details=review_details,
                 gate_result=gate_result,
                 reviewer_verdict=verdict.value,
                 retrieved_example_ids=[ex.get("id", "") for ex in examples],

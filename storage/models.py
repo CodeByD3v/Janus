@@ -80,6 +80,8 @@ class PatchPublication(Base):
     published_sha: str | None = Column(String(64))  # type: ignore[assignment]
     gate_json: str | None = Column(Text)  # type: ignore[assignment]
     error: str | None = Column(String(256))  # type: ignore[assignment]
+    recovery_at: int | None = Column(BigInteger)  # type: ignore[assignment]
+    recovery_attempts: int = Column(Integer, nullable=False, default=0, server_default="0")  # type: ignore[assignment]
 
 
 class TenantAccount(Base):
@@ -282,6 +284,7 @@ class Round(Base):
     reviewer_text: str = Column(Text, nullable=False, default="")  # type: ignore[assignment]
     patch_final_answer: str | None = Column(Text)  # type: ignore[assignment]
     reviewer_final_answer: str | None = Column(Text)  # type: ignore[assignment]
+    review_details_json: str | None = Column(Text)  # type: ignore[assignment]
     gate_result_json: str | None = Column(Text, nullable=True)  # type: ignore[assignment]
     retrieved_example_ids_json: str | None = Column(Text, nullable=True)  # type: ignore[assignment]
     repo_context_signals_json: str | None = Column(Text, nullable=True)  # type: ignore[assignment]
@@ -344,6 +347,7 @@ class Round(Base):
             "reviewer_text": self.reviewer_text,
             "patch_final_answer": self.patch_final_answer,
             "reviewer_final_answer": self.reviewer_final_answer,
+            "review_details": json.loads(self.review_details_json) if self.review_details_json else None,
             "gate_result": self.gate_result,
             "retrieved_example_ids": self.retrieved_example_ids,
             "repo_context_signals": self.repo_context_signals,

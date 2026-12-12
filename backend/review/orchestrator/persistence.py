@@ -156,6 +156,7 @@ def _persist_round(
             reviewer_text=round_log.reviewer_text,
             patch_final_answer=round_log.patch_final_answer,
             reviewer_final_answer=round_log.reviewer_final_answer,
+            review_details_json=json.dumps(round_log.review_details) if round_log.review_details else None,
             gate_result_json=json.dumps(round_log.gate_result),
             retrieved_example_ids_json=json.dumps(round_log.retrieved_example_ids),
             repo_context_signals_json=json.dumps(round_log.repo_context_signals),

@@ -33,6 +33,7 @@ class RoundLog:
     patch_diff: str | None = None
     patch_final_answer: str | None = None
     reviewer_final_answer: str | None = None
+    review_details: dict[str, Any] | None = None
 
 
 @dataclass
