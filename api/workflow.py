@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
 from api.auth import require_admin_api_key, require_api_key
-from core.config import settings
-from core.observability import get_logger
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger
 from storage.db import get_session
 from storage.models import DebateEvent, DebateSession, Round
 from storage.workflow import (

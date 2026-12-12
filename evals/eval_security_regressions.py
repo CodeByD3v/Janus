@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.config import settings
-from core.gate import run_full_gate
+from backend.runtime.config import settings
+from backend.sandbox.gate import run_full_gate
 
 
 def test_custom_checks_reject_non_sandbox_paths():

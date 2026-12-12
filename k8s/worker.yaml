@@ -41,7 +41,7 @@ spec:
         - name: worker
           image: janus-service
           imagePullPolicy: IfNotPresent
-          command: ["python", "-m", "core.worker"]
+          command: ["python", "-m", "backend.worker"]
           envFrom:
             - configMapRef:
                 name: janus-config

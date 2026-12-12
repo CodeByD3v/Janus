@@ -12,7 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
-from core.path_safety import looks_like_path_traversal, validate_repo_ref
+from backend.sandbox.path_safety import looks_like_path_traversal, validate_repo_ref
 
 # ---------------------------------------------------------------------------
 # Request models
@@ -28,7 +28,7 @@ class CreateDebateRequest(BaseModel):
     independent (GAP 17 / TASK 18) — a request with none of them set
     behaves exactly as it did before this feature existed. If provided,
     the completed debate's outcome is posted as a PR comment and/or a
-    webhook POST — see core/notifications.py.
+    webhook POST — see backend/notifications/service.py.
     """
 
     repo_ref: str = Field(
@@ -105,7 +105,7 @@ class CreateDebateRequest(BaseModel):
     def _validate_repo_ref_allowed(cls, v: str) -> str:
         """Fail-fast, authoritative check (GAP: repo_ref had NO validation
         at all — any authenticated caller could point Janus at an
-        arbitrary filesystem path). See core/path_safety.py — this is the
+        arbitrary filesystem path). See backend/sandbox/path_safety.py — this is the
         same allowlist check re-applied defensively in orchestrator.py
         before sandbox_copy(), not a check that exists only here."""
         try:
@@ -158,7 +158,7 @@ class CreateDebateRequest(BaseModel):
     @classmethod
     def _validate_model_provider(cls, v: str | None) -> str | None:
         if v is not None:
-            from core.config import SUPPORTED_PROVIDERS
+            from backend.runtime.config import SUPPORTED_PROVIDERS
             if v not in SUPPORTED_PROVIDERS:
                 raise ValueError(f"Unsupported provider '{v}'. Supported: {sorted(SUPPORTED_PROVIDERS)}")
         return v

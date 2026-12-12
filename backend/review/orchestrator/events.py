@@ -12,8 +12,8 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
 
-from core.config import settings
-from core.observability import get_logger, metrics
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger, metrics
 from storage.workflow import EVENT_WRITE_TIMEOUT, NodeEvent, parent, write_events
 
 logger = get_logger(__name__)

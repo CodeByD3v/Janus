@@ -29,8 +29,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.elements import ColumnElement
 
-from core.config import settings
-from core.observability import get_logger
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger
 from storage.models import Base, DebateSession, GithubInstallation, Round
 
 logger = get_logger(__name__)

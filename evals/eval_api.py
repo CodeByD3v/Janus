@@ -22,7 +22,7 @@ os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 # Every test in this file uses repo_ref="demo_repo" (relative to the repo
 # root, matching how `pytest` is invoked from CI/locally). The repo_ref
-# allowlist (core/path_safety.py) is fail-closed by design — an empty
+# allowlist (backend/sandbox/path_safety.py) is fail-closed by design — an empty
 # ALLOWED_REPO_ROOTS rejects every repo_ref, including this test suite's
 # own fixtures, unless explicitly configured here.
 os.environ[
@@ -37,12 +37,12 @@ from sqlalchemy.pool import StaticPool
 import storage.db
 from api.app import app
 from api.auth import KeyStore, key_store, rate_limiter
-from core.config import settings
+from backend.runtime.config import settings
 from storage.db import get_session, run_migrations
 from storage.models import DebateSession, GithubInstallation
 
 # Since settings may have already been instantiated by another test module
-# importing core.config (which reads from .env), we must manually update
+# importing backend.runtime.config (which reads from .env), we must manually update
 # the cached attribute here to avoid path validation failures.
 object.__setattr__(settings, "ALLOWED_REPO_ROOTS", str(Path(__file__).resolve().parent.parent))
 

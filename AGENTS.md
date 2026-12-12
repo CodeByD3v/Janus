@@ -57,7 +57,7 @@ storage, a queue-based worker, and observable infrastructure.
   verification) — see `api/github_app.py`
 - Enterprise auto-merge with configurable branch patterns and trusted
   author lists, gated by `janus.yaml` opt-in and INCONCLUSIVE verdict
-  blocking — see `core/auto_merge.py`
+  blocking — see `backend/github/auto_merge.py`
 
 **What remains open or future work:**
 - Live Stripe lifecycle and patch-publication verification, operator-approved
@@ -116,7 +116,7 @@ how it interprets instructions.
 
 **Location:** `mcp_server/server.py` — DO NOT MODIFY.
 
-The MCP server exposes `core/gate.py` functions as tools over stdio (FastMCP):
+The MCP server exposes `backend/sandbox/gate.py` functions as tools over stdio (FastMCP):
 
 | Tool | Signature | Returns |
 |---|---|---|
@@ -170,7 +170,7 @@ The sandbox image (`docker/sandbox.Dockerfile`) contains ONLY Python, ruff,
 mypy, pytest, and bandit — no service code, no credentials.
 
 ### Fail-Secure & Direct Execution
-When `USE_CONTAINERIZED_GATE=false` (e.g. local dev/CI), `core/gate.py` uses direct subprocess execution with only the wall-clock timeout. 
+When `USE_CONTAINERIZED_GATE=false` (e.g. local dev/CI), `backend/sandbox/gate.py` uses direct subprocess execution with only the wall-clock timeout.
 **Crucially**, if `USE_CONTAINERIZED_GATE=true` but Docker is unavailable or crashes, the system **fails securely (fail-closed)** and rejects the patch, rather than silently falling back to host execution and breaking the security boundary.
 
 ### Standalone Package
@@ -217,7 +217,7 @@ service is live. Duplicate IDs are upserted, not duplicated.
 
 The behavioral retrieval in §5 answers "what does a real catch look like" —
 it has no idea what's actually in the repo being reviewed. This is a
-**separate retrieval concern**, in its own module (`core/repo_context.py`),
+**separate retrieval concern**, in its own module (`backend/knowledge/repo_context.py`),
 with a separate retrieval strategy.
 
 ### Why it's separate from `retrieval.py`
@@ -346,7 +346,7 @@ point is reached:
      from the Patcher's training data to reduce collusion risk
 
 3. **Integration point**: Replace the `build_reviewer()` function in
-   `core/agents.py`. The `REVIEWER_INSTRUCTION_TEMPLATE` can be simplified
+   `backend/review/agents.py`. The `REVIEWER_INSTRUCTION_TEMPLATE` can be simplified
    (remove `{retrieved_examples}` slot) but should keep the `{repo_context}`
    slot. The rest of the system (orchestrator, gate, API) does not change.
 
@@ -406,7 +406,7 @@ If debate throughput is bottlenecked on a single key's rate limit, set
 ```bash
 echo "GOOGLE_API_KEYS=key-one,key-two,key-three" >> .env
 ```
-`core/llm_client.py`'s `KeyPool` round-robins across them. What actually
+`backend/review/llm_client.py`'s `KeyPool` round-robins across them. What actually
 rotates: the Reviewer draws a fresh key every round (it's rebuilt fresh
 each round anyway); the Patcher draws one key per debate and only rotates
 mid-debate if that key hits a rate limit, since its session persists
@@ -461,7 +461,7 @@ These are non-negotiable constraints enforced in code:
 
 4. **Patcher never runs unless Reviewer found concrete issue.** The debate is Reviewer-first.
 
-5. **No hardcoded secrets.** All secrets flow through `core/config.py` and
+5. **No hardcoded secrets.** All secrets flow through `backend/runtime/config.py` and
    environment variables, including BYOK keys. API keys are hashed at rest. No plaintext keys
    in code, config files, or logs.
 

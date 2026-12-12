@@ -33,8 +33,8 @@ from sqlalchemy import Table
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from core.observability import get_logger
-from core.orchestrator.models import RoundLog
+from backend.review.orchestrator.models import RoundLog
+from backend.runtime.observability import get_logger
 from storage.db import get_session, session_write_deadline
 from storage.models import DebateSession, Round
 

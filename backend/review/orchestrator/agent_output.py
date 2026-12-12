@@ -8,7 +8,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, StrictStr
 
-from core.orchestrator.models import ReviewerVerdict
+from backend.review.orchestrator.models import ReviewerVerdict
 
 _JSON_FENCE = re.compile(r"^```json[ \t]*\r?\n(.*?)\r?\n```[ \t]*$", re.IGNORECASE | re.MULTILINE | re.DOTALL)
 

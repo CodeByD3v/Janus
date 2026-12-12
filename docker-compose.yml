@@ -62,7 +62,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    command: ["python", "-m", "core.worker"]
+    command: ["python", "-m", "backend.worker"]
     group_add:
       - "${DOCKER_SOCKET_GID:-1000}"
     environment:

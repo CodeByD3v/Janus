@@ -10,8 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 
-from core import agents
-from core.agents import _escape_adk_template_literals
+from backend.review import agents
+from backend.review.agents import _escape_adk_template_literals
 
 
 def test_retrieved_code_braces_are_literal_adk_template_text() -> None:

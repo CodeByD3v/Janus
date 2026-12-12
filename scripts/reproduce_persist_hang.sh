@@ -63,7 +63,7 @@
 #   Set DIAGNOSTIC_PERSIST_TRACE=true (this script does, below) to also
 #   get a raw, synchronous, fsync'd trace file at
 #   $DIAGNOSTIC_PERSIST_TRACE_PATH (default /tmp/janus_persist_trace.log)
-#   — see core/diagnostics.py for exactly why this bypasses logging and
+#   — see backend/runtime/diagnostics.py for exactly why this bypasses logging and
 #   asyncio entirely. Tail that file in a third terminal:
 #     tail -f /tmp/janus_persist_trace.log
 #   If tracing stops appearing entirely partway through (not just slows
@@ -134,7 +134,7 @@ echo ""
 echo "=== Starting the worker ==="
 echo "Watch for 'debate_failed_initial_patch' below, then run py-spy against this PID in another terminal."
 echo ""
-python3 -m core.worker &
+python3 -m backend.worker &
 WORKER_PID=$!
 echo ">>> WORKER PID: $WORKER_PID <<<"
 echo ">>> In another terminal, once the debate fails: py-spy dump --pid $WORKER_PID <<<"

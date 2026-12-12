@@ -32,8 +32,8 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 
 import storage.db
-from core.orchestrator.models import RoundLog
-from core.orchestrator.persistence import (
+from backend.review.orchestrator.models import RoundLog
+from backend.review.orchestrator.persistence import (
     _persist_round,
     _persist_session_end,
     _persist_session_start,

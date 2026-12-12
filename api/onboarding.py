@@ -15,9 +15,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
 from api.auth import require_admin_api_key, require_api_key
-from core.config import settings
-from core.credentials import decrypt_secret, encrypt_secret
-from core.tenants import (
+from backend.accounts.credentials import decrypt_secret, encrypt_secret
+from backend.accounts.tenants import (
     digest,
     issue_key,
     limits,
@@ -25,6 +24,7 @@ from core.tenants import (
     public_rate_limit,
     require_active,
 )
+from backend.runtime.config import settings
 from storage.db import get_session
 from storage.models import (
     DebateEvent,
@@ -235,7 +235,7 @@ def delete_account(body: DeleteAccount, tenant_id: str = Depends(require_api_key
         if db.query(PatchPublication).filter(PatchPublication.__table__.c.session_id.in_(ids),
                                             PatchPublication.__table__.c.status.in_(("publishing", "published", "unknown"))).first():
             raise HTTPException(409, "A patch publication needs reconciliation before deletion")
-        from core.billing import close_billing_before_deletion
+        from backend.accounts.billing import close_billing_before_deletion
 
         close_billing_before_deletion(account)
         for model, field in ((Round, "session_id"), (DebateEvent, "session_id"),

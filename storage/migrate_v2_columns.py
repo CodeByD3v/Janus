@@ -16,8 +16,8 @@ from __future__ import annotations
 import sqlite3
 import sys
 
-from core.config import settings
-from core.observability import get_logger
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger
 
 logger = get_logger(__name__)
 

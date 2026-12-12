@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 
-from core.observability import get_logger, metrics
+from backend.runtime.observability import get_logger, metrics
 
 logger = get_logger(__name__)
 

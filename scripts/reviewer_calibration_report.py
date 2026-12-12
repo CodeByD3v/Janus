@@ -11,7 +11,7 @@ from pathlib import Path
 # Allow execution as `python scripts/reviewer_calibration_report.py` from repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.calibration import report_from_prometheus_text
+from backend.runtime.calibration import report_from_prometheus_text
 
 
 def main() -> int:

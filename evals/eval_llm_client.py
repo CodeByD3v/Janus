@@ -12,14 +12,14 @@ import dataclasses
 
 import pytest
 
-from core.config import settings
-from core.llm_client import (
+from backend.review.llm_client import (
     KeyPool,
     _KeyedGemini,
     build_model,
     get_key_pool,
     is_rate_limit_error,
 )
+from backend.runtime.config import settings
 
 # ---------------------------------------------------------------------------
 # KeyPool construction
@@ -69,7 +69,7 @@ def test_cooldown_skips_the_rate_limited_key():
 
 def test_cooldown_expires_after_the_configured_duration(monkeypatch):
     clock = [100.0]
-    monkeypatch.setattr("core.llm_client.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("backend.review.llm_client.time.monotonic", lambda: clock[0])
     pool = KeyPool(keys=["a", "b"], cooldown_seconds=0.05)
     pool.mark_rate_limited(0)
     assert 0 not in [pool.get_key()[1] for _ in range(4)]
@@ -113,7 +113,7 @@ def test_keyed_gemini_defaults_to_empty_bound_key():
 
 def test_build_model_returns_model_and_index(monkeypatch):
     pool = KeyPool(keys=["only-key"])
-    monkeypatch.setattr("core.llm_client._pool", pool)
+    monkeypatch.setattr("backend.review.llm_client._pool", pool)
     model, index = build_model("gemini-2.5-flash")
     assert isinstance(model, _KeyedGemini)
     assert model.bound_api_key == "only-key"
@@ -123,10 +123,10 @@ def test_build_model_returns_model_and_index(monkeypatch):
 def test_get_key_pool_is_a_singleton(monkeypatch):
     # Use a synthetic key so this pure-logic test never depends on host env.
     monkeypatch.setattr(
-        "core.llm_client.settings",
+        "backend.review.llm_client.settings",
         dataclasses.replace(settings, GOOGLE_API_KEYS="synthetic-key", GOOGLE_API_KEY=""),
     )
-    monkeypatch.setattr("core.llm_client._pool", None)
+    monkeypatch.setattr("backend.review.llm_client._pool", None)
     p1 = get_key_pool()
 
     p2 = get_key_pool()

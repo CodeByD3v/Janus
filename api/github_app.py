@@ -23,12 +23,13 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
-from core.auto_merge import should_auto_merge
-from core.config import settings
-from core.github_credentials import github_headers
-from core.observability import get_logger
-from core.path_safety import looks_like_path_traversal
-from core.repo_config import RepoConfig
+from backend.github.auto_merge import should_auto_merge
+from backend.github.credentials import github_headers
+from backend.github.statuses import post_commit_status as post_commit_status
+from backend.review.repo_config import RepoConfig
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger
+from backend.sandbox.path_safety import looks_like_path_traversal
 from storage.db import get_session, github_installation_tenant
 from storage.models import DebateSession, GithubInstallation, GithubWebhookDelivery
 from storage.workflow import record_queued_entry
@@ -156,87 +157,6 @@ def _repo_config_for_ref(
         return None
 
 
-def _post_commit_status(
-    pr_repo: str,
-    commit_sha: str,
-    state: str,
-    description: str,
-    context: str = "Janus",
-    target_url: str | None = None,
-    installation_id: int | None = None,
-    tenant_id: str | None = None,
-) -> bool:
-    """Post a commit status via GitHub's Statuses API.
-
-    Uses ``POST /repos/{owner}/{repo}/statuses/{sha}`` to set a status on
-    the given commit.  ``state`` must be one of ``error``, ``failure``,
-    ``pending``, or ``success``.
-
-    Best-effort: failures are logged and swallowed — a broken status
-    post must never block the webhook flow.
-    """
-    headers = _github_headers(installation_id, tenant_id)
-    if headers is None or not commit_sha:
-        return False
-    url = (
-        f"{settings.GITHUB_API_URL.rstrip('/')}/repos/{pr_repo}"
-        f"/statuses/{commit_sha}"
-    )
-    body: dict[str, str] = {
-        "state": state,
-        "description": description[:140],  # GitHub caps at 140 chars
-        "context": context,
-    }
-    if target_url:
-        body["target_url"] = target_url
-    try:
-        with httpx.Client(timeout=10.0) as client:
-            response = client.post(url, headers=headers, json=body)
-        if response.status_code >= 300:
-            logger.warning(
-                "github_commit_status_failed",
-                pr_repo=pr_repo,
-                sha=commit_sha,
-                status_code=response.status_code,
-            )
-            return False
-        else:
-            logger.info(
-                "github_commit_status_posted",
-                pr_repo=pr_repo,
-                sha=commit_sha,
-                state=state,
-                context=context,
-            )
-            return True
-    except Exception as exc:
-        logger.warning("github_commit_status_exception", error=str(exc))
-        return False
-
-
-def post_commit_status(
-    pr_repo: str,
-    commit_sha: str,
-    state: str,
-    description: str,
-    context: str = "Janus",
-    target_url: str | None = None,
-    installation_id: int | None = None,
-    tenant_id: str | None = None,
-) -> bool:
-    """Post a commit status via GitHub's Statuses API."""
-    return _post_commit_status(
-        pr_repo=pr_repo,
-        commit_sha=commit_sha,
-        state=state,
-        description=description,
-        context=context,
-        target_url=target_url,
-        installation_id=installation_id,
-        tenant_id=tenant_id,
-    )
-
-
 def _post_review_pending(
     pr_repo: str,
     commit_sha: str,
@@ -244,7 +164,7 @@ def _post_review_pending(
     tenant_id: str | None = None,
 ) -> None:
     """Post a 'pending' commit status to signal review is in progress."""
-    _post_commit_status(
+    post_commit_status(
         pr_repo=pr_repo,
         commit_sha=commit_sha,
         state="pending",
@@ -509,7 +429,7 @@ def _handle_event(
         )
     debate_id = str(uuid.uuid4())
     with get_session() as db:
-        from core.tenants import reserve_review
+        from backend.accounts.tenants import reserve_review
 
         reserve_review(db, tenant_id)
         delivery.debate_id = debate_id

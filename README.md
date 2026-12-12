@@ -79,23 +79,29 @@ Patcher proposes → Reviewer critiques (with a failing test it wrote and ran)
 
 ## Project Layout
 
+The API and database layers live in `api/` and `storage/`. Run the worker with
+`python -m backend.worker`. The `core/` package forwards legacy imports to
+the same backend modules, including the gate used by the MCP server.
+
+| Symptom | Where to look |
+|---|---|
+| A debate stays queued or stops reporting heartbeats | [Worker service](backend/worker/service.py) and [worker state](backend/worker/state.py) |
+| An agent times out or returns unusable output | [Agent turns](backend/review/orchestrator/agent_turn.py) and [debate flow](backend/review/orchestrator/debate_loop.py) |
+| A check fails to start or runs in the wrong workspace | [Command execution](backend/sandbox/commands.py) and [workspace handling](backend/sandbox/workspace.py) |
+| A PR status or patch fails to publish | [Commit statuses](backend/github/statuses.py) and [patch publication](backend/github/publication.py) |
+
 ```
-├── core/                              core engine package
-│   ├── config.py                      env-driven settings (single import point)
-│   ├── observability.py               structured JSON logging, metrics, cost tracking
-│   ├── gate.py                        deterministic gate with containerized execution
-│   ├── agents.py                      Patcher + Reviewer (MCP tool_filter asymmetry)
-│   ├── orchestrator.py                debate loop (retry, circuit breaker, persistence)
-│   ├── retrieval.py                   ChromaDB persistent vector store + retrieval
-│   ├── github_credentials.py          Installation-scoped GitHub App tokens
-│   ├── github_materializer.py         Exact-commit PR repository snapshots
-│   ├── notifications.py               Webhook and GitHub outcome delivery
-│   ├── auto_merge.py                  Fail-closed optional PR auto-merge
-│   ├── worker.py                      DB-polling queue consumer (atomic claiming)
-│   ├── repo_context.py                Per-round repo signals and language fallbacks
-│   ├── calibration.py                 Read-only telemetry calibration summaries
-│   ├── corpus_eval.py                 Manifest-driven local corpus evaluator
-│   └── sanitizer.py                    Regex-based secret redaction for debate output
+├── backend/
+│   ├── accounts/                     Tenant credentials, quotas, and billing
+│   ├── github/                       Installation tokens, checkouts, publication, merge
+│   ├── knowledge/                    Chroma retrieval and repository context
+│   ├── notifications/                GitHub review delivery and outbound webhooks
+│   ├── review/                       Agents, providers, prompts, and debate orchestration
+│   ├── runtime/                      Settings, logging, metrics, and diagnostics
+│   ├── sandbox/                      Workspace paths, command execution, and validation
+│   └── worker/                       Queue service, heartbeat, and database operations
+│
+├── core/                             Compatibility imports and legacy entry points
 │
 ├── api/
 │   ├── app.py                         FastAPI API + admin dashboard/listing
@@ -160,7 +166,7 @@ Patcher proposes → Reviewer critiques (with a failing test it wrote and ran)
 
 ```bash
 pip install -r requirements.txt
-python -m core.gate
+python -m backend.sandbox.gate
 ```
 
 Runs lint/type/test/security checks against `demo_repo/`. On the unmodified
@@ -325,19 +331,19 @@ Run the dashboard checks with `npm test` and `npm run build` from `web/`.
 
 | Concept | Implementation |
 |---|---|
-| **Agent / Multi-agent system (ADK)** | `core/agents.py` — two `LlmAgent`s, each with its own `InMemoryRunner` and session in `core/orchestrator.py` |
+| **Agent / Multi-agent system (ADK)** | `backend/review/agents.py` — two `LlmAgent`s, each with its own `InMemoryRunner` and session in `backend/review/orchestrator/debate_loop.py` |
 | **MCP Server** | `mcp_server/server.py` — `FastMCP` stdio server; both agents connect via `MCPToolset` with different `tool_filter`s |
-| **Retrieval-Augmented Generation** | `core/retrieval.py` — ChromaDB persistent store, per-round retrieval, few-shot injection into Reviewer's instruction |
+| **Retrieval-Augmented Generation** | `backend/knowledge/retrieval.py` — ChromaDB persistent store, per-round retrieval, few-shot injection into Reviewer's instruction |
 | **Structural asymmetry** | MCP `tool_filter` enforces different capabilities — the Reviewer cannot write source or call `run_full_gate` |
-| **Deterministic gate** | `core/gate.py` — ruff/mypy/pytest/bandit, optionally containerized with `--network none`, memory/CPU/PID limits |
+| **Deterministic gate** | `backend/sandbox/gate.py` — ruff/mypy/pytest/bandit, optionally containerized with `--network none`, memory/CPU/PID limits |
 | **Persistence** | `storage/` — SQLAlchemy ORM, per-round persistence, survives crashes |
 | **API** | `api/app.py` — FastAPI enqueue/status routes, admin dashboard/listing, health, and metrics |
 | **Auth + rate limiting** | `api/auth.py` — hashed role-aware tenant/admin keys, disjoint privilege domains, per-key token bucket |
-| **GitHub App** | `api/github_app.py` + `core/github_credentials.py` — signed webhooks, installation-scoped tokens, exact-commit review inputs |
+| **GitHub App** | `api/github_app.py` + `backend/github/credentials.py` — signed webhooks, installation-scoped tokens, exact-commit review inputs |
 
-| **Worker** | `core/worker.py` — DB-polling, atomic claiming, configurable concurrency |
-| **Observability** | `core/observability.py` — structured JSON logging, Prometheus metrics, cost tracking |
-| **Container isolation** | `docker/sandbox.Dockerfile` + `core/gate._run_containerized()` |
+| **Worker** | `backend/worker/service.py` — DB-polling, atomic claiming, configurable concurrency |
+| **Observability** | `backend/runtime/observability.py` — structured JSON logging, Prometheus metrics, cost tracking |
+| **Container isolation** | `docker/sandbox.Dockerfile` + `backend/sandbox/commands.py` |
 
 ---
 

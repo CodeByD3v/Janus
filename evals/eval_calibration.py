@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.calibration import build_calibration_report, parse_prometheus_snapshot
+from backend.runtime.calibration import build_calibration_report, parse_prometheus_snapshot
 
 
 def test_prometheus_parser_ignores_metadata_and_malformed_lines():

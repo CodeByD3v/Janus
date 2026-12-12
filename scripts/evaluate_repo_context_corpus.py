@@ -11,7 +11,7 @@ from pathlib import Path
 # Allow execution as `python scripts/evaluate_repo_context_corpus.py` from repo root.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.corpus_eval import evaluate_corpus_manifest
+from backend.knowledge.corpus_eval import evaluate_corpus_manifest
 
 
 def main() -> int:

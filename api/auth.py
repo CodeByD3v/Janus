@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from fastapi import HTTPException, Request, Security
 from fastapi.security import APIKeyHeader
 
-from core.config import settings
-from core.observability import get_logger
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger
 
 logger = get_logger(__name__)
 
@@ -231,7 +231,7 @@ async def require_api_key(
         raise HTTPException(status_code=401, detail="Missing X-API-Key header")
 
     tenant_id = key_store.validate_key(api_key)
-    from core.tenants import account_enabled, credential_tenant
+    from backend.accounts.tenants import account_enabled, credential_tenant
 
     if tenant_id is None and key_store._metadata_for(api_key) is None:
         tenant_id = await asyncio.to_thread(credential_tenant, api_key)

@@ -28,7 +28,7 @@ python scripts/prepare_reviewer_dataset.py \
 The output is provider-neutral. A future training adapter must add provider-
 specific authentication and job submission outside this package, with explicit
 human approval and dataset lineage. The runtime Reviewer integration point
-remains `core/agents.py`; until a validated fine-tuned model exists, Janus uses
+remains `backend/review/agents.py`; until a validated fine-tuned model exists, Janus uses
 behavioral retrieval plus repository-context retrieval and requires executable
 proof for `ISSUE_FOUND` verdicts.
 

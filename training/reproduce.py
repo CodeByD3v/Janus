@@ -18,9 +18,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from core.config import settings
-from core.gate import _is_docker_available, _run_containerized
-from core.path_safety import looks_like_path_traversal
+from backend.runtime.config import settings
+from backend.sandbox.commands import _is_docker_available, _run_containerized
+from backend.sandbox.path_safety import looks_like_path_traversal
 from training.dataset import ReviewExample, example_as_record
 
 _COMMIT = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")

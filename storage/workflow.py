@@ -12,9 +12,9 @@ from typing import Any
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from core.config import settings
-from core.observability import get_logger, metrics
-from core.sanitizer import clean_llm_text
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger, metrics
+from backend.runtime.sanitizer import clean_llm_text
 from storage.db import get_session, session_write_deadline
 from storage.models import DebateEvent, DebateSession
 

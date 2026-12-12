@@ -1,10 +1,7 @@
-"""Compatibility module for the diagnostic tracing helper.
+"""Compatibility import for :mod:`backend.runtime.diagnostics`."""
 
-The implementation lives in :mod:`core.diagnostic`; this plural module name
-is retained because the orchestrator and existing integrations import
-``core.diagnostics``.
-"""
+import sys
 
-from core.diagnostic import trace
+from backend.runtime import diagnostics as _implementation
 
-__all__ = ["trace"]
+sys.modules[__name__] = _implementation

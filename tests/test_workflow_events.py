@@ -17,9 +17,9 @@ from sqlalchemy.orm import sessionmaker
 import storage.db as database
 from api.app import app
 from api.auth import key_store
-from core.config import settings
-from core.orchestrator import debate_loop, events
-from core.worker import Worker
+from backend.review.orchestrator import debate_loop, events
+from backend.runtime.config import settings
+from backend.worker.service import Worker
 from storage import workflow as workflow_store
 from storage.models import DebateEvent, DebateSession, Round
 from storage.workflow import NodeEvent, parent, write_events
@@ -233,8 +233,10 @@ def test_step_exceptions_record_terminal_events(store, failure, status):
 
 @pytest.mark.parametrize("drop_events", [False, True])
 def test_worker_records_steps_without_changing_review_outcome(store, tmp_path, monkeypatch, drop_events):
-    from core import gate, notifications, path_safety, repo_context, retrieval
-    from core.orchestrator import counterexample
+    from backend.knowledge import repo_context, retrieval
+    from backend.notifications import service as notifications
+    from backend.review.orchestrator import counterexample
+    from backend.sandbox import gate, path_safety
 
     source = tmp_path / "source"
     sandbox = tmp_path / "candidate"

@@ -5,10 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from core.gate import run_candidate_test
-from core.observability import get_logger, metrics
-from core.orchestrator.models import ReviewerVerdict
-from core.orchestrator.verdict import _parse_verdict
+from backend.review.orchestrator.models import ReviewerVerdict
+from backend.review.orchestrator.verdict import _parse_verdict
+from backend.runtime.observability import get_logger, metrics
+from backend.sandbox.counterexamples import run_candidate_test
 
 logger = get_logger(__name__)
 

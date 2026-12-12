@@ -25,9 +25,9 @@ from sentence_transformers import SentenceTransformer
 # Resolve project-root imports
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.config import settings
-from core.observability import get_logger
-from core.retrieval import open_chroma_client
+from backend.knowledge.retrieval import open_chroma_client
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger
 from retrieval_pipeline.schema import RealCatchExample, validate_record
 
 logger = get_logger(__name__)

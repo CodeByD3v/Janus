@@ -36,7 +36,7 @@ class TestFullDebate:
         - At least 1 round occurred
         - The final gate passed (merged=True)
         """
-        from core.orchestrator import run_debate
+        from backend.review.orchestrator import run_debate
         from storage.db import run_migrations
 
         run_migrations()

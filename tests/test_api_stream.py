@@ -12,9 +12,9 @@ from fastapi.testclient import TestClient
 
 from api.app import _stream_debate_events, app
 from api.auth import key_store
-from core.orchestrator.models import RoundLog
-from core.orchestrator.persistence import _persist_round, _persist_session_end
-from core.orchestrator.verdict import _build_patch_diff, _extract_code
+from backend.review.orchestrator.models import RoundLog
+from backend.review.orchestrator.persistence import _persist_round, _persist_session_end
+from backend.review.orchestrator.verdict import _build_patch_diff, _extract_code
 from storage.db import get_session, run_migrations
 from storage.models import DebateSession, Round, WorkerHeartbeat
 

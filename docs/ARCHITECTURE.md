@@ -73,27 +73,17 @@ adversarial_code_review/
 │   │                       hashed credentials, and rate limiting
 │   └── github_app.py        GitHub App webhook handler (Phase 6)
 │
-├── core/
-│   ├── orchestrator.py       The debate loop itself (Reviewer-first flow)
-│   ├── agents.py             Language-agnostic prompt templates, {language} injection
-│   ├── gate.py               Deterministic checks: lint, type check, tests,
-│   │                       security scan, sandbox lifecycle, container
-│   │                       isolation, path validation (delegates to ValidationRunner)
-│   ├── validation.py         Generic ValidationRunner, CheckResult, ValidationResult
-│   ├── repo_config.py        janus.yaml loader and RepoConfig dataclass
-│   ├── language.py           Language detection from file extensions
-│   ├── retrieval.py          Behavioral retrieval — "what does a real catch
-│   │                       look like" (ChromaDB + sentence-transformers)
-│   ├── repo_context.py       Repository-context retrieval — "what does THIS
-│   │                       repo actually look like", graceful non-Python degradation
-│   ├── llm_client.py         Multi-provider build_model() via LiteLLM
-│   ├── notifications.py      PR comments + webhooks, with SSRF protection
-│   ├── path_safety.py        repo_ref / target_file validation shared by
-│   │                       the API layer and the orchestrator
-│   ├── worker.py             Poll loop, concurrency control, zombie-session
-│   │                       sweeper, graceful shutdown
-│   ├── config.py             ModelConfig, free-tier defaults, BYOK settings
-│   └── observability.py      Structured logging, metrics, cost tracking
+├── backend/
+│   ├── accounts/                     Tenant credentials, quotas, and billing
+│   ├── github/                       Installation tokens, checkouts, publication, merge
+│   ├── knowledge/                    Chroma retrieval and repository context
+│   ├── notifications/                GitHub review delivery and outbound webhooks
+│   ├── review/                       Agents, providers, prompts, and debate orchestration
+│   ├── runtime/                      Settings, logging, metrics, and diagnostics
+│   ├── sandbox/                      Workspace paths, command execution, and validation
+│   └── worker/                       Queue service, heartbeat, and database operations
+│
+├── core/                             Compatibility imports and legacy entry points
 │
 ├── storage/
 │   ├── models.py             DebateSession, Round (SQLAlchemy ORM)
@@ -127,7 +117,7 @@ adversarial_code_review/
 
 ---
 
-## 4. The debate loop (`core/orchestrator.py`)
+## 4. The debate loop (`backend/review/orchestrator/debate_loop.py`)
 
 `run_debate(repo_dir, target_file, ticket, debate_id=None, tenant_id=None)` is
 the core function. Janus 2.0 uses a **Reviewer-First** loop:
@@ -201,7 +191,7 @@ self-tuning claims. A thread-safe breaker permits only one half-open probe.
 
 ---
 
-## 5. The gate (`core/gate.py` & `core/validation.py`)
+## 5. The gate (`backend/sandbox/gate.py` & `backend/sandbox/validation.py`)
 
 The gate is the only thing with merge authority. Validation is handled by a generic `ValidationRunner` driven by `janus.yaml`. The hardcoded checks below are now just **configurable defaults** that fallback if no `janus.yaml` is present:
 
@@ -316,7 +306,7 @@ Deliberately two separate modules, two separate mechanisms, injected into
 two separate prompt slots (`{retrieved_examples}` and `{repo_context}`) —
 conflating them would make both harder to reason about and debug.
 
-### 6.1 Behavioral retrieval (`core/retrieval.py`)
+### 6.1 Behavioral retrieval (`backend/knowledge/retrieval.py`)
 
 Answers "what does a real catch look like." A ChromaDB persistent vector
 store of historical review comments that preceded real bug-fix commits.
@@ -329,7 +319,7 @@ retrieval itself never requires network access.
 This is explicitly a **stand-in for a future fine-tuned Reviewer**, not a
 permanent architecture — see `ROADMAP.md` §Fine-tuning.
 
-### 6.2 Repository-context retrieval (`core/repo_context.py`)
+### 6.2 Repository-context retrieval (`backend/knowledge/repo_context.py`)
 
 Answers "what does *this* repo actually look like." Re-read fresh from the
 live sandbox every round (so it always reflects the current patch), three
@@ -362,7 +352,7 @@ call. **For non-Python repositories**, `repo_context.py` degrades gracefully wit
 Security fixes accumulated across multiple audit passes; consolidated here
 rather than scattered by discovery order.
 
-### 7.1 Path/repo validation (`core/path_safety.py`)
+### 7.1 Path/repo validation (`backend/sandbox/path_safety.py`)
 
 Two validators, applied at multiple layers deliberately (defense-in-depth,
 not redundancy for its own sake):
@@ -376,7 +366,7 @@ not redundancy for its own sake):
   exists. The authoritative check happens later, once the sandbox path is
   known, via `resolve()` + `is_relative_to()`.
 
-### 7.2 SSRF protection (`core/notifications.py`)
+### 7.2 SSRF protection (`backend/notifications/service.py`)
 
 `webhook_url` is attacker-controlled (any tenant can set it on their own
 debate). `post_webhook` resolves the hostname and rejects the request if
@@ -400,7 +390,7 @@ measure — an agent didn't need to exploit anything about the *debate logic*
 to reach arbitrary host paths, just call an MCP tool with a different
 argument than the orchestrator intended.
 
-### 7.4 Zombie session recovery (`storage/db.py`, `core/worker.py`)
+### 7.4 Zombie session recovery (`storage/db.py`, `backend/worker/service.py`)
 
 If a worker process is killed outright (OOM, SIGKILL, hardware failure)
 mid-debate, nothing in the process survives to update its `DebateSession`
@@ -420,7 +410,7 @@ Fork PRs are untrusted by default. This ensures that arbitrary code submitted fr
 
 ---
 
-## 8. Notifications (`core/notifications.py`)
+## 8. Notifications (`backend/notifications/service.py`)
 
 Two optional, independent side effects fired after a debate completes —
 a debate with neither configured behaves exactly as if this feature didn't
@@ -576,7 +566,7 @@ Three items must remain distinct:
 The reproduction script and `py-spy` workflow in `Roadmap.md` remain available
 for diagnosis in a persistent terminal; the unresolved investigation must not
 be represented as a fully confirmed fix. For representative corpus work, use
-`core/corpus_eval.py` through `scripts/evaluate_repo_context_corpus.py` with an
+`backend/knowledge/corpus_eval.py` through `scripts/evaluate_repo_context_corpus.py` with an
 explicit manifest of local repositories. For observed-rate review, use
 `scripts/reviewer_calibration_report.py` against a saved `/metrics` snapshot.
 For GitHub validation, use `scripts/smoke_github_app.py` only with a real
@@ -587,7 +577,7 @@ operator-approved endpoint, payload, and secret.
 ## 12. Multi-Provider LLM
 
 Janus 2.0 supports multi-provider model selection via **Bring Your Own Key (BYOK)**. 
-`core/llm_client.py` is extended to support Gemini (via the existing `_KeyedGemini`), and Claude/GPT/Groq via a LiteLLM wrapper. 
+`backend/review/llm_client.py` is extended to support Gemini (via the existing `_KeyedGemini`), and Claude/GPT/Groq via a LiteLLM wrapper.
 
 - **Free Tier**: Uses Janus-managed models.
 - **Enterprise Tier**: Uses BYOK models.

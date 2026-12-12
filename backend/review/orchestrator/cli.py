@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.orchestrator.models import DebateResult
+from backend.review.orchestrator.models import DebateResult
 
 
 def print_debate_summary(result: DebateResult) -> None:

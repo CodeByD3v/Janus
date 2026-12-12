@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.auto_merge import execute_auto_merge, should_auto_merge
-from core.repo_config import RepoConfig
+from backend.github.auto_merge import execute_auto_merge, should_auto_merge
+from backend.review.repo_config import RepoConfig
 
 # ---------------------------------------------------------------------------
 # should_auto_merge — policy checks
@@ -110,8 +110,8 @@ def test_auto_merge_author_empty_list_allows_all():
 # ---------------------------------------------------------------------------
 
 
-@patch("core.auto_merge.httpx.Client")
-@patch("core.auto_merge.settings")
+@patch("backend.github.auto_merge.httpx.Client")
+@patch("backend.github.auto_merge.settings")
 def test_execute_auto_merge_success(mock_settings, mock_client_cls):
     """Successful merge → returns True."""
     mock_settings.GITHUB_TOKEN = "test-token"
@@ -130,15 +130,15 @@ def test_execute_auto_merge_success(mock_settings, mock_client_cls):
     assert mock_client.put.call_args.kwargs["json"]["sha"] == "a" * 40
 
 
-@patch("core.auto_merge.settings")
+@patch("backend.github.auto_merge.settings")
 def test_execute_auto_merge_no_token(mock_settings):
     """No GITHUB_TOKEN → returns False without making API call."""
     mock_settings.GITHUB_TOKEN = ""
     assert execute_auto_merge("owner/repo", 42, commit_sha="a" * 40) is False
 
 
-@patch("core.auto_merge.httpx.Client")
-@patch("core.auto_merge.settings")
+@patch("backend.github.auto_merge.httpx.Client")
+@patch("backend.github.auto_merge.settings")
 def test_execute_auto_merge_405_not_allowed(mock_settings, mock_client_cls):
     """405 (merge blocked) → returns False."""
     mock_settings.GITHUB_TOKEN = "test-token"
@@ -157,8 +157,8 @@ def test_execute_auto_merge_405_not_allowed(mock_settings, mock_client_cls):
     mock_client.put.assert_called_once()
 
 
-@patch("core.auto_merge.httpx.Client")
-@patch("core.auto_merge.settings")
+@patch("backend.github.auto_merge.httpx.Client")
+@patch("backend.github.auto_merge.settings")
 def test_execute_auto_merge_409_sha_mismatch(mock_settings, mock_client_cls):
     """409 (SHA mismatch) → returns False."""
     mock_settings.GITHUB_TOKEN = "test-token"
@@ -177,7 +177,7 @@ def test_execute_auto_merge_409_sha_mismatch(mock_settings, mock_client_cls):
     mock_client.put.assert_called_once()
 
 
-@patch("core.auto_merge.github_headers")
+@patch("backend.github.auto_merge.github_headers")
 def test_execute_auto_merge_requires_reviewed_sha(mock_headers):
     assert execute_auto_merge("owner/repo", 42) is False
     mock_headers.assert_not_called()

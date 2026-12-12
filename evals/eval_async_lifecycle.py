@@ -16,11 +16,10 @@ from google.genai.types import Content, FunctionCall, GenerateContentResponseUsa
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import core.orchestrator as orchestrator
-from core.agents import _build_reviewer_toolset, close_agent_toolsets
-from core.config import settings as real_settings
-from core.observability import CostTracker
-from core.orchestrator import _ask
+from backend.review.agents import _build_reviewer_toolset, close_agent_toolsets
+from backend.review.orchestrator import _ask, agent_turn
+from backend.runtime.config import settings as real_settings
+from backend.runtime.observability import CostTracker
 
 
 class _Agent:
@@ -91,11 +90,11 @@ def test_sync_tool_close_is_offloaded_and_bounded():
 
 def test_llm_stream_is_bounded_by_call_timeout(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        orchestrator,
+        agent_turn,
         "settings",
         replace(real_settings, LLM_CALL_TIMEOUT_SECONDS=0.02),  # type: ignore
     )
-    monkeypatch.setattr(orchestrator, "_circuit_breaker", _CircuitBreaker())
+    monkeypatch.setattr(agent_turn, "_circuit_breaker", _CircuitBreaker())
 
     async def scenario():
         with pytest.raises(RuntimeError, match="failed after 1 attempts"):
@@ -166,7 +165,7 @@ def test_llm_turn_returns_only_final_visible_model_text(monkeypatch: pytest.Monk
         def record_success(self):
             pass
 
-    monkeypatch.setattr(orchestrator, "_circuit_breaker", Breaker())
+    monkeypatch.setattr(agent_turn, "_circuit_breaker", Breaker())
     tracker = CostTracker()
     text, *_ = asyncio.run(_ask(cast(InMemoryRunner, Runner()), "session", "user", "request", max_retries=1,
                               cost_tracker=tracker, agent_role="reviewer", round_number=2))
@@ -205,5 +204,5 @@ def test_llm_retry_uses_a_fresh_session_without_the_failed_prompt(monkeypatch: p
             app_name=runner.app_name, user_id="user", session_id=initial.id,
         ) is None
 
-    monkeypatch.setattr(orchestrator, "_circuit_breaker", _CircuitBreaker())
+    monkeypatch.setattr(agent_turn, "_circuit_breaker", _CircuitBreaker())
     asyncio.run(scenario())

@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 
 from api.auth import require_api_key
 from api.onboarding import limited_body
-from core.billing import checkout, portal, process_event, verify_event
-from core.tenants import public_rate_limit
+from backend.accounts.billing import checkout, portal, process_event, verify_event
+from backend.accounts.tenants import public_rate_limit
 
 router = APIRouter(tags=["billing"])
 

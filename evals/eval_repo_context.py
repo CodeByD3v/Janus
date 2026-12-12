@@ -19,7 +19,7 @@ import pytest
 # Ensure project root is importable
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.repo_context import (
+from backend.knowledge.repo_context import (
     format_repo_context_for_prompt,
     retrieve_repo_context,
 )

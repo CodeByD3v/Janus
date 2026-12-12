@@ -17,30 +17,31 @@ from typing import Any
 
 from google.adk.runners import InMemoryRunner
 
-from core import diagnostics
-from core.agents import build_patcher, build_reviewer, close_agent_toolsets
-from core.config import ModelConfig, settings
-from core.gate import run_full_gate, sandbox_copy
-from core.language import detect_language
-from core.observability import CostTracker, get_logger, metrics
-from core.orchestrator.agent_output import PatchOutput, ReviewOutput, parse_agent_output
-from core.orchestrator.agent_turn import _ask
-from core.orchestrator.counterexample import (
+from backend.review.agents import build_patcher, build_reviewer, close_agent_toolsets
+from backend.review.language import detect_language
+from backend.review.orchestrator.agent_output import PatchOutput, ReviewOutput, parse_agent_output
+from backend.review.orchestrator.agent_turn import _ask
+from backend.review.orchestrator.counterexample import (
     _check_reviewer_wrote_test,
     _test_snapshot,
     _validate_reviewer_counterexample,
 )
-from core.orchestrator.events import WorkflowRecorder
-from core.orchestrator.models import DebateResult, ReviewerVerdict, RoundLog
-from core.orchestrator.persistence import (
+from backend.review.orchestrator.events import WorkflowRecorder
+from backend.review.orchestrator.models import DebateResult, ReviewerVerdict, RoundLog
+from backend.review.orchestrator.persistence import (
     _persist_round,
     _persist_session_end,
     _persist_session_start,
     _persist_with_timeout,
 )
-from core.orchestrator.verdict import _build_patch_diff
-from core.path_safety import looks_like_path_traversal, validate_repo_ref
-from core.sanitizer import clean_llm_text
+from backend.review.orchestrator.verdict import _build_patch_diff
+from backend.runtime import diagnostics
+from backend.runtime.config import ModelConfig, settings
+from backend.runtime.observability import CostTracker, get_logger, metrics
+from backend.runtime.sanitizer import clean_llm_text
+from backend.sandbox.gate import run_full_gate
+from backend.sandbox.path_safety import looks_like_path_traversal, validate_repo_ref
+from backend.sandbox.workspace import sandbox_copy
 from storage.workflow import NodeEvent, parent
 
 logger = get_logger(__name__)
@@ -166,8 +167,11 @@ async def _run_debate_inner(
     6. Final gate makes the merge/reject decision.
     """
     # Lazy import to avoid circular dependency at module load time
-    from core.repo_context import format_repo_context_for_prompt, retrieve_repo_context
-    from core.retrieval import format_examples_for_prompt, retrieve_examples
+    from backend.knowledge.repo_context import (
+        format_repo_context_for_prompt,
+        retrieve_repo_context,
+    )
+    from backend.knowledge.retrieval import format_examples_for_prompt, retrieve_examples
 
     workflow = workflow or WorkflowRecorder(debate_id, enabled=False)
     sandbox_resolved = sandbox.resolve()
@@ -196,7 +200,7 @@ async def _run_debate_inner(
 
     async def record_proposal() -> None:
         if result.merged and confirmed_tests:
-            from core.patch_publication import capture_proposal, store_proposal
+            from backend.github.publication import capture_proposal, store_proposal
 
             result.proposed_files = await asyncio.to_thread(
                 capture_proposal, Path(repo_dir), sandbox, target_file, confirmed_tests,

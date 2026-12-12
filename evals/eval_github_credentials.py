@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import github_credentials
-from core.config import settings
+from backend.github import credentials as github_credentials
+from backend.runtime.config import settings
 
 
 class _Store:

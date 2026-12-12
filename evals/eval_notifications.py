@@ -5,7 +5,7 @@ evals/eval_notifications.py — PR comment / webhook notification tests
 All HTTP calls are mocked — these tests never touch the real network,
 and never need a real GITHUB_TOKEN or webhook endpoint. This includes
 DNS resolution: post_webhook() now resolves the destination hostname to
-check for SSRF (see core/notifications.py's module docstring) — the
+check for SSRF (see backend/notifications/service.py's module docstring) — the
 autouse `mock_safe_dns` fixture below patches socket.getaddrinfo to a
 deterministic, known-safe public IP by default, so existing tests using
 a placeholder URL like https://example.com/hook stay network-free rather
@@ -27,8 +27,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.config import settings as real_settings
-from core.notifications import (
+from backend.notifications.service import (
     _clean_llm_text,
     _is_safe_webhook_url,
     format_debate_summary,
@@ -36,14 +35,15 @@ from core.notifications import (
     post_github_pr_comment,
     post_webhook,
 )
-from core.webhook_transport import PinnedIPAdapter, _PinnedHTTPConnection
+from backend.notifications.webhook_transport import PinnedIPAdapter, _PinnedHTTPConnection
+from backend.runtime.config import settings as real_settings
 
 
 def _settings_with(**overrides):
     """Settings is a frozen dataclass singleton — monkeypatch.setattr can't
     mutate a field on it directly (raises FrozenInstanceError). Build a
     fresh copy with just the needed overrides instead, and monkeypatch the
-    *name* `core.notifications.settings` to point at that copy."""
+    *name* `backend.notifications.service.settings` to point at that copy."""
     return replace(real_settings, **overrides)
 
 
@@ -68,7 +68,7 @@ def mock_safe_dns(monkeypatch: pytest.MonkeyPatch):
     would have made every test relying on this fixture fail.
     """
     monkeypatch.setattr(
-        "core.notifications.socket.getaddrinfo",
+        "backend.notifications.service.socket.getaddrinfo",
         lambda *a, **kw: _fake_addrinfo("8.8.8.8"),
     )
 
@@ -137,16 +137,16 @@ def test_summary_includes_final_gate_checks():
 
 
 def test_pr_comment_skipped_without_token(monkeypatch):
-    monkeypatch.setattr("core.notifications.settings", _settings_with(GITHUB_TOKEN=""))
+    monkeypatch.setattr("backend.notifications.service.settings", _settings_with(GITHUB_TOKEN=""))
     result = post_github_pr_comment("owner/repo", 42, "body text")
     assert result is False
 
 
 def test_pr_comment_posts_with_correct_url_and_auth(monkeypatch):
-    monkeypatch.setattr("core.notifications.settings", _settings_with(GITHUB_TOKEN="fake-token"))
+    monkeypatch.setattr("backend.notifications.service.settings", _settings_with(GITHUB_TOKEN="fake-token"))
     mock_response = MagicMock(status_code=201, text="")
 
-    with patch("core.notifications.requests.post", return_value=mock_response) as mock_post:
+    with patch("backend.notifications.service.requests.post", return_value=mock_response) as mock_post:
         result = post_github_pr_comment("owner/repo", 42, "critique body")
 
     assert result is True
@@ -157,10 +157,10 @@ def test_pr_comment_posts_with_correct_url_and_auth(monkeypatch):
 
 
 def test_pr_comment_returns_false_on_non_2xx(monkeypatch):
-    monkeypatch.setattr("core.notifications.settings", _settings_with(GITHUB_TOKEN="fake-token"))
+    monkeypatch.setattr("backend.notifications.service.settings", _settings_with(GITHUB_TOKEN="fake-token"))
     mock_response = MagicMock(status_code=403, text="Forbidden")
 
-    with patch("core.notifications.requests.post", return_value=mock_response):
+    with patch("backend.notifications.service.requests.post", return_value=mock_response):
         result = post_github_pr_comment("owner/repo", 42, "body")
 
     assert result is False
@@ -169,9 +169,9 @@ def test_pr_comment_returns_false_on_non_2xx(monkeypatch):
 def test_pr_comment_never_raises_on_network_error(monkeypatch):
     import requests as real_requests
 
-    monkeypatch.setattr("core.notifications.settings", _settings_with(GITHUB_TOKEN="fake-token"))
+    monkeypatch.setattr("backend.notifications.service.settings", _settings_with(GITHUB_TOKEN="fake-token"))
     with patch(
-        "core.notifications.requests.post",
+        "backend.notifications.service.requests.post",
         side_effect=real_requests.exceptions.ConnectionError("boom"),
     ):
         result = post_github_pr_comment("owner/repo", 42, "body")
@@ -186,7 +186,7 @@ def test_pr_comment_never_raises_on_network_error(monkeypatch):
 
 def test_webhook_posts_payload():
     mock_response = MagicMock(status_code=200, text="")
-    with patch("core.notifications.requests.Session.post", return_value=mock_response) as mock_post:
+    with patch("backend.notifications.service.requests.Session.post", return_value=mock_response) as mock_post:
         result = post_webhook("https://example.com/hook", {"debate_id": "d1"})
 
     assert result is True
@@ -200,7 +200,7 @@ def test_webhook_never_raises_on_network_error():
     import requests as real_requests
 
     with patch(
-        "core.notifications.requests.Session.post",
+        "backend.notifications.service.requests.Session.post",
         side_effect=real_requests.exceptions.Timeout("timed out"),
     ):
 
@@ -237,7 +237,7 @@ def test_webhook_never_raises_on_network_error():
 def test_is_safe_webhook_url_rejects_internal_addresses(monkeypatch, ip, label):
     family = socket.AF_INET6 if ":" in ip else socket.AF_INET
     monkeypatch.setattr(
-        "core.notifications.socket.getaddrinfo",
+        "backend.notifications.service.socket.getaddrinfo",
         lambda *a, **kw: [(family, socket.SOCK_STREAM, 6, "", (ip, 0))],
     )
     safe, reason = _is_safe_webhook_url("http://internal.example/hook")
@@ -247,7 +247,7 @@ def test_is_safe_webhook_url_rejects_internal_addresses(monkeypatch, ip, label):
 
 def test_is_safe_webhook_url_accepts_public_address(monkeypatch):
     monkeypatch.setattr(
-        "core.notifications.socket.getaddrinfo",
+        "backend.notifications.service.socket.getaddrinfo",
         lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))],
     )
     safe, reason = _is_safe_webhook_url("https://example.com/hook")
@@ -260,7 +260,7 @@ def test_is_safe_webhook_url_rejects_if_any_resolved_address_is_unsafe(monkeypat
     checked, not just the first, since an attacker-influenced DNS
     response could list a safe address first and an unsafe one second."""
     monkeypatch.setattr(
-        "core.notifications.socket.getaddrinfo",
+        "backend.notifications.service.socket.getaddrinfo",
         lambda *a, **kw: [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 0)),
@@ -274,7 +274,7 @@ def test_is_safe_webhook_url_rejects_unresolvable_hostname(monkeypatch):
     def _raise(*a, **kw):
         raise socket.gaierror("Name or service not known")
 
-    monkeypatch.setattr("core.notifications.socket.getaddrinfo", _raise)
+    monkeypatch.setattr("backend.notifications.service.socket.getaddrinfo", _raise)
     safe, reason = _is_safe_webhook_url("http://this-does-not-resolve.invalid/hook")
     assert safe is False
     assert "resolve" in reason
@@ -305,10 +305,10 @@ def test_post_webhook_blocks_before_making_any_request(monkeypatch):
     requests.post at all for an unsafe URL — not attempt the request and
     then report failure, but refuse outright."""
     monkeypatch.setattr(
-        "core.notifications.socket.getaddrinfo",
+        "backend.notifications.service.socket.getaddrinfo",
         lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 0))],
     )
-    with patch("core.notifications.requests.Session.post") as mock_post:
+    with patch("backend.notifications.service.requests.Session.post") as mock_post:
         result = post_webhook(
             "http://attacker-controlled.example/hook", {"debate_id": "d1"}
         )
@@ -320,9 +320,9 @@ def test_post_webhook_blocks_before_making_any_request(monkeypatch):
 def test_post_webhook_uses_the_validated_ip_for_transport():
     mock_response = MagicMock(status_code=200, text="")
     with patch(
-        "core.notifications.PinnedIPAdapter", autospec=True
+        "backend.notifications.service.PinnedIPAdapter", autospec=True
     ) as mock_adapter, patch(
-        "core.notifications.requests.Session.post", return_value=mock_response
+        "backend.notifications.service.requests.Session.post", return_value=mock_response
     ) as mock_post:
         result = post_webhook("https://example.com/hook", {"debate_id": "d1"})
 
@@ -335,7 +335,7 @@ def test_post_webhook_uses_the_validated_ip_for_transport():
 def test_pinned_connection_does_not_resolve_hostname_again():
     sock = MagicMock()
     with patch(
-        "core.webhook_transport.urllib3_connection.create_connection",
+        "backend.notifications.webhook_transport.urllib3_connection.create_connection",
         return_value=sock,
     ) as mock_connect:
         connection = _PinnedHTTPConnection(
@@ -366,7 +366,7 @@ def test_post_webhook_still_works_for_a_safe_url():
     legitimate, already-tested happy path above — pinned again here
     explicitly alongside the new SSRF tests for clarity."""
     mock_response = MagicMock(status_code=200, text="")
-    with patch("core.notifications.requests.Session.post", return_value=mock_response) as mock_post:
+    with patch("backend.notifications.service.requests.Session.post", return_value=mock_response) as mock_post:
         result = post_webhook("https://example.com/hook", {"debate_id": "d1"})
     assert result is True
     mock_post.assert_called_once()
@@ -381,10 +381,10 @@ def test_notify_is_a_noop_with_nothing_configured(monkeypatch):
     """A debate with no PR reference and no webhook must behave exactly
     as it did before this feature existed — no HTTP calls at all."""
     monkeypatch.setattr(
-        "core.notifications.settings",
+        "backend.notifications.service.settings",
         _settings_with(DEFAULT_WEBHOOK_URL="", GITHUB_TOKEN=""),
     )
-    with patch("core.notifications.requests.post") as mock_post:
+    with patch("backend.notifications.service.requests.post") as mock_post:
         notify_debate_outcome(
             debate_id="d1",
             merged=True,
@@ -399,12 +399,12 @@ def test_notify_is_a_noop_with_nothing_configured(monkeypatch):
 
 def test_notify_posts_pr_comment_when_pr_reference_given(monkeypatch):
     monkeypatch.setattr(
-        "core.notifications.settings",
+        "backend.notifications.service.settings",
         _settings_with(GITHUB_TOKEN="fake-token", DEFAULT_WEBHOOK_URL=""),
     )
     mock_response = MagicMock(status_code=201, text="")
 
-    with patch("core.notifications.requests.post", return_value=mock_response) as mock_post:
+    with patch("backend.notifications.service.requests.post", return_value=mock_response) as mock_post:
         notify_debate_outcome(
             debate_id="d1",
             merged=True,
@@ -426,7 +426,7 @@ def test_notify_posts_pr_comment_when_pr_reference_given(monkeypatch):
 
 def test_notify_posts_webhook_when_url_given():
     mock_response = MagicMock(status_code=200, text="")
-    with patch("core.notifications.requests.Session.post", return_value=mock_response) as mock_post:
+    with patch("backend.notifications.service.requests.Session.post", return_value=mock_response) as mock_post:
 
         notify_debate_outcome(
             debate_id="d1",
@@ -444,11 +444,11 @@ def test_notify_posts_webhook_when_url_given():
 
 def test_notify_falls_back_to_default_webhook(monkeypatch):
     monkeypatch.setattr(
-        "core.notifications.settings",
+        "backend.notifications.service.settings",
         _settings_with(DEFAULT_WEBHOOK_URL="https://default.example.com/hook"),
     )
     mock_response = MagicMock(status_code=200, text="")
-    with patch("core.notifications.requests.Session.post", return_value=mock_response) as mock_post:
+    with patch("backend.notifications.service.requests.Session.post", return_value=mock_response) as mock_post:
 
         notify_debate_outcome(
             debate_id="d1",
@@ -465,11 +465,11 @@ def test_notify_falls_back_to_default_webhook(monkeypatch):
 
 
 def test_notify_fires_both_when_both_configured(monkeypatch):
-    monkeypatch.setattr("core.notifications.settings", _settings_with(GITHUB_TOKEN="fake-token"))
+    monkeypatch.setattr("backend.notifications.service.settings", _settings_with(GITHUB_TOKEN="fake-token"))
     mock_response = MagicMock(status_code=200, text="")
 
-    with patch("core.notifications.requests.post", return_value=mock_response) as mock_post, patch(
-        "core.notifications.requests.Session.post", return_value=mock_response
+    with patch("backend.notifications.service.requests.post", return_value=mock_response) as mock_post, patch(
+        "backend.notifications.service.requests.Session.post", return_value=mock_response
     ) as mock_webhook:
         notify_debate_outcome(
 
@@ -490,10 +490,10 @@ def test_notify_requires_both_pr_repo_and_pr_number(monkeypatch):
     """Only pr_repo set, no pr_number — must NOT attempt a PR comment
     (mirrors api/schemas.py's cross-field validation, defensively)."""
     monkeypatch.setattr(
-        "core.notifications.settings",
+        "backend.notifications.service.settings",
         _settings_with(GITHUB_TOKEN="fake-token", DEFAULT_WEBHOOK_URL=""),
     )
-    with patch("core.notifications.requests.post") as mock_post:
+    with patch("backend.notifications.service.requests.post") as mock_post:
         notify_debate_outcome(
             debate_id="d1",
             merged=True,
@@ -507,11 +507,11 @@ def test_notify_requires_both_pr_repo_and_pr_number(monkeypatch):
 
 
 def test_failed_gate_requests_changes_and_reports_failed_commit_status(monkeypatch):
-    monkeypatch.setattr("core.notifications.settings", _settings_with(DEFAULT_WEBHOOK_URL=""))
+    monkeypatch.setattr("backend.notifications.service.settings", _settings_with(DEFAULT_WEBHOOK_URL=""))
     with (
-        patch("core.notifications.submit_github_pr_review", return_value=False) as review,
-        patch("core.notifications.post_github_pr_comment") as comment,
-        patch("api.github_app.post_commit_status") as commit_status,
+        patch("backend.notifications.service.submit_github_pr_review", return_value=False) as review,
+        patch("backend.notifications.service.post_github_pr_comment") as comment,
+        patch("backend.github.statuses.post_commit_status") as commit_status,
     ):
         notify_debate_outcome(
             "fixture", False, [], {"passed": False},
@@ -523,10 +523,10 @@ def test_failed_gate_requests_changes_and_reports_failed_commit_status(monkeypat
 
 
 def test_commit_status_without_pr_number_does_not_require_a_review(monkeypatch):
-    monkeypatch.setattr("core.notifications.settings", _settings_with(DEFAULT_WEBHOOK_URL=""))
+    monkeypatch.setattr("backend.notifications.service.settings", _settings_with(DEFAULT_WEBHOOK_URL=""))
     with (
-        patch("core.notifications.submit_github_pr_review") as review,
-        patch("api.github_app.post_commit_status") as commit_status,
+        patch("backend.notifications.service.submit_github_pr_review") as review,
+        patch("backend.github.statuses.post_commit_status") as commit_status,
     ):
         notify_debate_outcome(
             "fixture", False, [], {"passed": False},
@@ -643,7 +643,7 @@ def test_clean_llm_text_redacts_unix_sandbox_path():
 def test_clean_llm_text_does_not_redact_unrelated_paths():
     # Must not be so broad that it eats every path-looking string --
     # only our own sandbox temp dirs are redacted.
-    raw = "See /home/dev/projects/janus/core/gate.py for the source."
+    raw = "See /home/dev/projects/janus/backend/sandbox/gate.py for the source."
     cleaned = _clean_llm_text(raw)
     assert cleaned == raw
 

@@ -19,27 +19,25 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.config import settings as real_settings
-from core.gate import (
-    _resolve_scoped_path,
-    compare_test_results,
-    run_candidate_test,
+from backend.runtime.config import settings as real_settings
+from backend.sandbox import commands, workspace
+from backend.sandbox.counterexamples import run_candidate_test, write_candidate_test
+from backend.sandbox.gate import (
     run_full_gate,
     run_linter,
     run_security_scan,
     run_tests,
     run_type_check,
-    sandbox_copy,
-    write_candidate_test,
 )
+from backend.sandbox.results import compare_test_results
+from backend.sandbox.workspace import _resolve_scoped_path, sandbox_copy
 
 
 def _settings_with(**overrides):
     """Settings is a frozen dataclass singleton — monkeypatch.setattr on a
-    dotted attribute path (e.g. "core.config.settings.SOME_FIELD") raises
+    dotted attribute path (e.g. "backend.runtime.config.settings.SOME_FIELD") raises
     FrozenInstanceError. Build a fresh copy with just the needed overrides
-    instead, and monkeypatch the *name* `core.gate.settings` (the
-    module-local binding gate.py actually reads) to point at it.
+    instead and replace the affected module's settings binding.
 
     This bug previously affected TestContainerizedExecution below —
     masked in every environment tested so far because none had Docker
@@ -51,9 +49,8 @@ def _settings_with(**overrides):
 
 
 def test_custom_gate_reports_silent_nonzero_exit(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.gate.settings", _settings_with(
-        USE_CONTAINERIZED_GATE=False, SANDBOX_WORK_ROOT=str(tmp_path),
-    ))
+    monkeypatch.setattr(commands, "settings", _settings_with(USE_CONTAINERIZED_GATE=False))
+    monkeypatch.setattr(workspace, "settings", _settings_with(SANDBOX_WORK_ROOT=str(tmp_path)))
     sandbox = tmp_path / "repo"
     sandbox.mkdir()
     (sandbox / "janus.yaml").write_text(
@@ -123,11 +120,11 @@ class TestSandboxCopy:
     def test_creates_isolated_dir(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # validate_repo_ref() lives in core.path_safety and reads ITS OWN
-        # bound `settings` name (from `from core.config import settings`
-        # at the top of that module) — patching core.gate.settings has no
+        # validate_repo_ref() lives in backend.sandbox.path_safety and reads ITS OWN
+        # bound `settings` name (from `from backend.runtime.config import settings`
+        # at the top of that module) — patching workspace.settings has no
         # effect on it, even though gate.py imports validate_repo_ref.
-        import core.path_safety as path_safety_module
+        import backend.sandbox.path_safety as path_safety_module
         monkeypatch.setattr(
             path_safety_module,
             "settings",
@@ -149,19 +146,19 @@ class TestSandboxCopy:
 
 
 def test_configured_sandbox_root_applies_to_copy_and_validation(tmp_path, monkeypatch):
-    from core import gate, path_safety
+    from backend.sandbox import path_safety
 
     source = tmp_path / "source"
     source.mkdir()
     root = tmp_path / "isolated"
     root.mkdir()
     monkeypatch.setattr(path_safety, "settings", _settings_with(ALLOWED_REPO_ROOTS=str(tmp_path)))
-    monkeypatch.setattr(gate, "settings", _settings_with(SANDBOX_WORK_ROOT=str(root)))
+    monkeypatch.setattr(workspace, "settings", _settings_with(SANDBOX_WORK_ROOT=str(root)))
     sandbox = sandbox_copy(str(source))
     assert sandbox.parent == root
-    assert gate._validate_sandbox_path(str(sandbox)) == sandbox
-    assert gate._validate_sandbox_path(str(root)) is None
-    assert gate._validate_sandbox_path(str(source)) is None
+    assert workspace._validate_sandbox_path(str(sandbox)) == sandbox
+    assert workspace._validate_sandbox_path(str(root)) is None
+    assert workspace._validate_sandbox_path(str(source)) is None
 
 
 class TestRepoDirValidation:
@@ -192,7 +189,7 @@ class TestRepoDirValidation:
     ) -> None:
         """Fail-closed default: with no ALLOWED_REPO_ROOTS configured at
         all, sandbox_copy must reject everything, not silently allow it."""
-        import core.path_safety as path_safety_module
+        import backend.sandbox.path_safety as path_safety_module
         monkeypatch.setattr(
             path_safety_module, "settings", _settings_with(ALLOWED_REPO_ROOTS="")
         )
@@ -205,7 +202,7 @@ class TestRepoDirValidation:
         """The actual reported vulnerability: an agent calling
         sandbox_copy directly with a host path like /etc, unrelated to
         whatever repo the debate is actually about."""
-        import core.path_safety as path_safety_module
+        import backend.sandbox.path_safety as path_safety_module
         allowed = tmp_path / "allowed_repos"
         allowed.mkdir()
         monkeypatch.setattr(
@@ -527,7 +524,7 @@ class TestRunFullGate:
 
 class TestWriteCandidateTest:
     def test_cannot_write_a_source_file_in_the_sandbox(self, tmp_path: Path, monkeypatch) -> None:
-        monkeypatch.setattr("core.gate.settings", _settings_with(SANDBOX_WORK_ROOT=str(tmp_path)))
+        monkeypatch.setattr(workspace, "settings", _settings_with(SANDBOX_WORK_ROOT=str(tmp_path)))
         sandbox = tmp_path / "repo"
         sandbox.mkdir()
         source = sandbox / "module.py"
@@ -662,8 +659,7 @@ _skip_no_docker = pytest.mark.skipif(
 class TestContainerizedExecution:
     def test_containerized_linter(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Verify linter runs inside a container when USE_CONTAINERIZED_GATE is set."""
-        import core.gate as gate
-        monkeypatch.setattr(gate, "settings", _settings_with(USE_CONTAINERIZED_GATE=True))
+        monkeypatch.setattr(commands, "settings", _settings_with(USE_CONTAINERIZED_GATE=True))
         repo = _make_clean_repo(tmp_path)
         result = run_linter(str(repo))
         assert result["check"] == "linter"
@@ -671,9 +667,8 @@ class TestContainerizedExecution:
 
     def test_containerized_gate_timeout(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Verify timeout is respected in containerized execution."""
-        import core.gate as gate
         monkeypatch.setattr(
-            gate,
+            commands,
             "settings",
             _settings_with(USE_CONTAINERIZED_GATE=True, SANDBOX_TIMEOUT=1),
         )

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from core.repo_context import retrieve_repo_context
+from backend.knowledge.repo_context import retrieve_repo_context
 
 ROOT = Path(__file__).resolve().parent / "corpus"
 
@@ -94,7 +94,7 @@ def test_non_python_symbol_extraction_remains_fail_soft_for_unreadable_files(tmp
     assert context["call_graph"]["callers"] == []
 
 def test_masked_non_python_source_preserves_valid_calls():
-    from core.repo_context import _non_python_symbol_usage
+    from backend.knowledge.repo_context import _non_python_symbol_usage
 
     defined, called = _non_python_symbol_usage(
         "function calculateTotal() {}\n// calculateTotal()\nconst s = 'calculateTotal()';\ncalculateTotal();"
@@ -106,7 +106,7 @@ def test_masked_non_python_source_preserves_valid_calls():
 
 
 def test_manifest_evaluator_accepts_explicit_local_fixture(tmp_path):
-    from core.corpus_eval import evaluate_corpus_manifest
+    from backend.knowledge.corpus_eval import evaluate_corpus_manifest
 
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -148,7 +148,7 @@ def test_manifest_evaluator_accepts_explicit_local_fixture(tmp_path):
 
 
 def test_manifest_evaluator_rejects_missing_repository(tmp_path):
-    from core.corpus_eval import evaluate_corpus_manifest
+    from backend.knowledge.corpus_eval import evaluate_corpus_manifest
 
     manifest = tmp_path / "manifest.json"
     manifest.write_text(

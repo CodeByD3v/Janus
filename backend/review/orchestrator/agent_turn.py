@@ -3,27 +3,30 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 import time
 from collections.abc import Awaitable, Callable
 
 from google.adk.runners import InMemoryRunner
 from google.genai import types as genai_types
 
-from core.llm_client import extract_retry_delay, get_key_pool, is_rate_limit_error
-from core.observability import CostTracker, LLMCallStats, ProviderTokenUsage, get_logger, metrics
+from backend.review.llm_client import extract_retry_delay, get_key_pool, is_rate_limit_error
+from backend.review.orchestrator.circuit_breaker import CircuitBreaker
+from backend.runtime.config import settings
+from backend.runtime.observability import (
+    CostTracker,
+    LLMCallStats,
+    ProviderTokenUsage,
+    get_logger,
+    metrics,
+)
 
 logger = get_logger(__name__)
 
 
-def _get_package():
-    """Return the core.orchestrator package module.
-
-    _ask reads _circuit_breaker and settings from this module so that
-    monkeypatching ``core.orchestrator._circuit_breaker`` or
-    ``core.orchestrator.settings`` in tests affects _ask at call time.
-    """
-    return sys.modules["core.orchestrator"]
+_circuit_breaker = CircuitBreaker(
+    failure_threshold=settings.CIRCUIT_BREAKER_FAILURE_THRESHOLD,
+    cooldown_seconds=settings.CIRCUIT_BREAKER_COOLDOWN_SECONDS,
+)
 
 
 async def _ask(
@@ -59,10 +62,6 @@ async def _ask(
     callers MUST use the returned values for any subsequent call using
     the same logical agent (e.g. the Patcher across rounds).
     """
-    pkg = _get_package()
-    _circuit_breaker = pkg._circuit_breaker
-    settings = pkg.settings
-
     if not _circuit_breaker.allow_request():
         raise RuntimeError(
             "Circuit breaker is OPEN — LLM API has had too many consecutive "

@@ -15,9 +15,9 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from api.schemas import CreateDebateRequest
-from core.config import SUPPORTED_PROVIDERS, ModelConfig, settings
-from core.llm_client import build_model_for_config
-from core.repo_config import RepoConfig
+from backend.review.llm_client import build_model_for_config
+from backend.review.repo_config import RepoConfig
+from backend.runtime.config import SUPPORTED_PROVIDERS, ModelConfig, settings
 
 # ---------------------------------------------------------------------------
 # 1. ModelConfig dataclass
@@ -72,7 +72,7 @@ def test_settings_byok_api_key_unknown_provider():
 # 4. build_model_for_config
 # ---------------------------------------------------------------------------
 
-@patch("core.llm_client.build_model")
+@patch("backend.review.llm_client.build_model")
 def test_build_model_for_config_google(mock_build_model):
     mock_build_model.return_value = (MagicMock(), 0)
     config = ModelConfig(provider="google", model="gemini-2.5-flash")
@@ -96,7 +96,7 @@ def test_build_model_for_config_no_api_key(monkeypatch):
     # Replace the frozen settings object rather than assigning to one of its
     # methods, which would fail during monkeypatch teardown.
     monkeypatch.setattr(
-        "core.llm_client.settings",
+        "backend.review.llm_client.settings",
         dataclasses.replace(settings, OPENAI_API_KEY=""),
     )
 
@@ -130,7 +130,7 @@ def test_build_model_for_config_ollama(monkeypatch):
     mock_lite_llm_module = MagicMock()
     mock_lite_llm_module.LiteLlm = mock_litellm_class
     monkeypatch.setattr(
-        "core.llm_client.settings",
+        "backend.review.llm_client.settings",
         dataclasses.replace(
             settings, OLLAMA_ENABLED=True, OLLAMA_API_BASE="http://localhost:11434"
         ),

@@ -49,9 +49,9 @@ from api.schemas import (
     WorkerHeartbeatSummary,
 )
 from api.workflow import router as workflow_router
-from core.config import settings
-from core.observability import get_logger, metrics
-from core.sanitizer import clean_llm_text, redact_paths, sanitize_dict, sanitize_text
+from backend.runtime.config import settings
+from backend.runtime.observability import get_logger, metrics
+from backend.runtime.sanitizer import clean_llm_text, redact_paths, sanitize_dict, sanitize_text
 from storage.db import get_session, github_installation_tenant, run_migrations
 from storage.models import DebateSession, Round, WorkerHeartbeat
 from storage.workflow import record_queued_entry
@@ -92,7 +92,7 @@ async def _request_validation_error(_: Request, exc: RequestValidationError) -> 
 # CORS: opt-in via CORS_ALLOWED_ORIGINS, disabled by default. Safe to set
 # to "*" specifically because auth here is header-based (X-API-Key), never
 # cookies — allow_credentials is always False, so a wildcard origin has
-# nothing to ride on. See core/config.py's CORS_ALLOWED_ORIGINS docstring.
+# nothing to ride on. See backend/runtime/config.py's CORS_ALLOWED_ORIGINS docstring.
 _cors_origins = settings.cors_origins()
 if _cors_origins:
     app.add_middleware(
@@ -286,7 +286,7 @@ def _build_round_response(round_: Round) -> RoundResponse:
 
 def _build_debate_response(session: DebateSession, db: Session) -> DebateResponse:
     """Convert a persisted debate and its rounds to the API schema."""
-    from core.patch_publication import publication_summary
+    from backend.github.publication import publication_summary
 
     cost = session.cost
     publication = publication_summary(session.id, db=db)
@@ -685,7 +685,7 @@ def create_debate(
         raise HTTPException(status_code=403, detail="GitHub installation is unavailable to this tenant")
     encrypted_model_api_key = None
     if body.model_api_key is not None:
-        from core.credentials import encrypt_secret
+        from backend.accounts.credentials import encrypt_secret
         try:
             encrypted_model_api_key = encrypt_secret(body.model_api_key.get_secret_value())
         except RuntimeError:
@@ -693,7 +693,7 @@ def create_debate(
             raise HTTPException(status_code=503, detail="Model credential storage is unavailable") from None
 
     with get_session() as db:
-        from core.tenants import reserve_review
+        from backend.accounts.tenants import reserve_review
 
         reserve_review(db, tenant_id, direct_api=True)
         session = DebateSession(

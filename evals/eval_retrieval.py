@@ -20,7 +20,7 @@ from pydantic import ValidationError
 # Ensure project root is importable
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.config import settings as real_settings
+from backend.runtime.config import settings as real_settings
 from retrieval_pipeline.schema import RealCatchExample, validate_record
 
 
@@ -29,12 +29,12 @@ def _settings_with(**overrides):
     can't mutate a field on it directly (raises FrozenInstanceError).
     Build a fresh copy with just the needed overrides instead.
 
-    Also note: retrieval.py does `from core.config import settings`,
+    Also note: retrieval.py does `from backend.runtime.config import settings`,
     binding its OWN local name at import time — patching
-    `core.config.settings` alone does not affect that already-bound
-    reference. Callers of this helper must patch `core.retrieval.settings`
+    `backend.runtime.config.settings` alone does not affect that already-bound
+    reference. Callers of this helper must patch `backend.knowledge.retrieval.settings`
     (the name actually read at call time inside retrieval.py), not
-    `core.config.settings`.
+    `backend.runtime.config.settings`.
     """
     return replace(real_settings, **overrides)
 
@@ -60,7 +60,7 @@ def temp_chroma_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     collection_name = f"test_{uuid.uuid4().hex[:8]}"
     import numpy as np
 
-    import core.retrieval as retrieval
+    import backend.knowledge.retrieval as retrieval
     from retrieval_pipeline import ingest
 
     class OfflineEmbedder:
@@ -164,7 +164,7 @@ class TestRetrievalStore:
     def test_retrieve_examples_empty_collection(
         self, temp_chroma_dir: tuple[str, str]
     ) -> None:
-        from core.retrieval import retrieve_examples
+        from backend.knowledge.retrieval import retrieve_examples
         results = retrieve_examples("some code here", top_k=3)
         assert results == []
 
@@ -174,7 +174,7 @@ class TestRetrievalStore:
         seed_jsonl: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import core.retrieval as retrieval
+        import backend.knowledge.retrieval as retrieval
         # Layer SEED_DATA_PATH on top of whatever temp_chroma_dir already
         # patched (CHROMA_PERSIST_DIR/CHROMA_COLLECTION) — replace() from
         # the CURRENT retrieval.settings, not real_settings, or this
@@ -182,7 +182,7 @@ class TestRetrievalStore:
         monkeypatch.setattr(
             retrieval, "settings", replace(retrieval.settings, SEED_DATA_PATH=str(seed_jsonl))
         )
-        from core.retrieval import _get_collection, initialize_store
+        from backend.knowledge.retrieval import _get_collection, initialize_store
         initialize_store()
         collection = _get_collection()
         assert collection.count() == 3
@@ -197,11 +197,11 @@ class TestRetrievalStore:
         seed_jsonl: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        import core.retrieval as retrieval
+        import backend.knowledge.retrieval as retrieval
         monkeypatch.setattr(
             retrieval, "settings", replace(retrieval.settings, SEED_DATA_PATH=str(seed_jsonl))
         )
-        from core.retrieval import initialize_store, retrieve_examples
+        from backend.knowledge.retrieval import initialize_store, retrieve_examples
         initialize_store()
 
         results = retrieve_examples("items.remove(x)", top_k=2)
@@ -220,11 +220,11 @@ class TestRetrievalStore:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Seed, reset singletons (simulating restart), retrieve again."""
-        import core.retrieval as retrieval
+        import backend.knowledge.retrieval as retrieval
         monkeypatch.setattr(
             retrieval, "settings", replace(retrieval.settings, SEED_DATA_PATH=str(seed_jsonl))
         )
-        from core.retrieval import initialize_store, retrieve_examples
+        from backend.knowledge.retrieval import initialize_store, retrieve_examples
 
         initialize_store()
 
@@ -244,12 +244,12 @@ class TestRetrievalStore:
 
 class TestFormatExamples:
     def test_empty_list(self) -> None:
-        from core.retrieval import format_examples_for_prompt
+        from backend.knowledge.retrieval import format_examples_for_prompt
         result = format_examples_for_prompt([])
         assert "No similar" in result or "none" in result.lower()
 
     def test_formatting(self) -> None:
-        from core.retrieval import format_examples_for_prompt
+        from backend.knowledge.retrieval import format_examples_for_prompt
         examples = [
             {
                 "id": "ex-1",

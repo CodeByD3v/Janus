@@ -76,7 +76,7 @@ Note: you can optionally provide a `janus.yaml` file in the repo root to configu
 The fastest way to see the deterministic gate work at all:
 
 ```bash
-python -m core.gate
+python -m backend.sandbox.gate
 ```
 
 Runs lint/type/test/security checks against `demo_repo/`. This **passes**
@@ -133,7 +133,7 @@ uvicorn api.app:app --reload
 export DATABASE_URL=sqlite:///./janus_local.db
 export GOOGLE_API_KEY=your-gemini-key
 export ALLOWED_REPO_ROOTS=$(pwd)
-python -m core.worker
+python -m backend.worker
 ```
 
 The API reports finished worker outcomes as `status=completed` and carries
@@ -357,7 +357,7 @@ cluster rollout.
 
 **Known fragility, not a Janus bug**: `eval_llm_client.py::test_keyed_gemini_binds_the_given_key`
 depends on `google.adk.models.Gemini` having a private attribute
-(`_base_url_and_api_version`) that `core/llm_client.py`'s `_KeyedGemini`
+(`_base_url_and_api_version`) that `backend/review/llm_client.py`'s `_KeyedGemini`
 override relies on. This has been observed to both pass and fail against
 what `pip show google-adk` reports as the identical pinned version
 (`1.3.0`), in different environment states — almost certainly package
@@ -365,7 +365,7 @@ resolution drift, not a real regression. If this specific test fails,
 check `python -c "from google.adk.models import Gemini; print('_base_url_and_api_version' in dir(Gemini))"`
 before assuming Janus's own code broke. This dependency on a private,
 underscore-prefixed third-party attribute is a genuine fragility worth
-knowing about even when the test is passing — see `core/llm_client.py`'s
+knowing about even when the test is passing — see `backend/review/llm_client.py`'s
 module docstring for why this override exists at all.
 
 ### 5.3 One-off sanity checks worth knowing about
@@ -373,9 +373,9 @@ module docstring for why this override exists at all.
 ```bash
 # Import chain sanity check — catches circular imports or missing deps fast
 python -c "
-import core.config, core.path_safety, core.notifications, core.llm_client
-import core.repo_context, core.retrieval, core.gate, core.agents
-import core.orchestrator, core.worker, core.observability, core.diagnostics
+import backend.runtime.config, backend.sandbox.path_safety, backend.notifications.service, backend.review.llm_client
+import backend.knowledge.repo_context, backend.knowledge.retrieval, backend.sandbox.gate, backend.review.agents
+import backend.review.orchestrator, backend.worker.service, backend.runtime.observability, backend.runtime.diagnostics
 import storage.models, storage.db
 import api.schemas, api.app, api.auth
 import mcp_server.server
@@ -483,14 +483,14 @@ export PYSPY_AUTO_DUMP=true
 
 Writes raw, synchronous, `fsync`'d trace lines to `/tmp/janus_persist_trace.log`
 (configurable via `DIAGNOSTIC_PERSIST_TRACE_PATH`), bypassing the logging
-framework and asyncio entirely — see `core/diagnostics.py`'s docstring for
+framework and asyncio entirely — see `backend/runtime/diagnostics.py`'s docstring for
 why that distinction matters for this specific investigation.
 
 ---
 
 ## 8. Full environment variable reference
 
-Grouped as in `core/config.py`. `—` means no default (empty string), not
+Grouped as in `backend/runtime/config.py`. `—` means no default (empty string), not
 "unset."
 
 ### Multi-Provider LLM (Janus 2.0)
@@ -593,7 +593,7 @@ Open `/admin` for the operator dashboard. It displays only non-sensitive debate 
 ### MCP
 | Variable | Default | Notes |
 |---|---|---|
-| `MCP_SERVER_SCRIPT` | `core/mcp_server/server.py`'s absolute path | Rarely needs overriding |
+| `MCP_SERVER_SCRIPT` | `mcp_server/server.py`'s absolute path | Rarely needs overriding |
 
 ---
 

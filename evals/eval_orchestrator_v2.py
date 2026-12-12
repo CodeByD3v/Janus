@@ -14,8 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.observability import CostTracker, metrics
-from core.orchestrator import (
+from backend.review.orchestrator import (
     VERDICT_RE,
     CircuitBreaker,
     DebateResult,
@@ -27,7 +26,8 @@ from core.orchestrator import (
     _validate_reviewer_counterexample,
     debate_loop,
 )
-from core.orchestrator.agent_output import PatchOutput, ReviewOutput, parse_agent_output
+from backend.review.orchestrator.agent_output import PatchOutput, ReviewOutput, parse_agent_output
+from backend.runtime.observability import CostTracker, metrics
 
 
 def test_agent_response_fields_keep_code_and_public_answer_separate():
@@ -358,12 +358,12 @@ def test_validate_reviewer_counterexample_does_not_require_evidence_for_pass(tmp
     ("Wait, I am still reviewing. VERDICT: PASS", False, ""),
 ])
 def test_unverified_review_requires_human_review_before_building_patcher(tmp_path, monkeypatch, output, skipped, answer):
-    import core.repo_context
-    import core.retrieval
+    import backend.knowledge.repo_context
+    import backend.knowledge.retrieval
 
     (tmp_path / "example.py").write_text("value = 1\n", encoding="utf-8")
-    monkeypatch.setattr(core.retrieval, "retrieve_examples", lambda *args, **kwargs: [])
-    monkeypatch.setattr(core.repo_context, "retrieve_repo_context", lambda *args, **kwargs: {})
+    monkeypatch.setattr(backend.knowledge.retrieval, "retrieve_examples", lambda *args, **kwargs: [])
+    monkeypatch.setattr(backend.knowledge.repo_context, "retrieve_repo_context", lambda *args, **kwargs: {})
     monkeypatch.setattr(debate_loop, "build_reviewer", lambda *args, **kwargs: (None, None))
     monkeypatch.setattr(debate_loop, "InMemoryRunner", lambda **kwargs: SimpleNamespace(
         session_service=SimpleNamespace(create_session=AsyncMock())
@@ -387,7 +387,7 @@ def test_unverified_review_requires_human_review_before_building_patcher(tmp_pat
 
 def test_circuit_breaker_zero_cooldown_records_open_state(monkeypatch):
     clock = [0.0]
-    monkeypatch.setattr("core.orchestrator.circuit_breaker.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("backend.review.orchestrator.circuit_breaker.time.monotonic", lambda: clock[0])
     breaker = CircuitBreaker(failure_threshold=1, cooldown_seconds=0.0)
 
     breaker.record_failure()
@@ -400,7 +400,7 @@ def test_circuit_breaker_zero_cooldown_records_open_state(monkeypatch):
 
 def test_circuit_breaker_uses_configured_threshold_and_single_probe(monkeypatch):
     clock = [0.0]
-    monkeypatch.setattr("core.orchestrator.circuit_breaker.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("backend.review.orchestrator.circuit_breaker.time.monotonic", lambda: clock[0])
     breaker = CircuitBreaker(failure_threshold=2, cooldown_seconds=10.0)
 
     breaker.record_failure()

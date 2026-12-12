@@ -10,8 +10,8 @@ from cryptography.fernet import Fernet
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import credentials
-from core.config import settings
+from backend.accounts import credentials
+from backend.runtime.config import settings
 
 
 def test_byok_round_trip_is_encrypted(monkeypatch):

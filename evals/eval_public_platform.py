@@ -16,11 +16,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import api.onboarding as onboarding
-import core.billing as billing
-import core.tenants as tenants
+import backend.accounts.billing as billing
+import backend.accounts.tenants as tenants
 import storage.db as database
 from api.app import app
-from core.config import settings
+from backend.runtime.config import settings
 from storage.models import Base, DebateSession, GithubInstallation, TenantAccount, TenantCredential
 
 
@@ -81,7 +81,7 @@ def test_public_accounts_cannot_read_local_repositories_via_enqueue(platform_db)
 
 
 def test_onboarding_requires_browser_state_and_consumes_it_once(platform_db, monkeypatch):
-    import core.credentials as credentials
+    import backend.accounts.credentials as credentials
 
     configured = replace(settings, PUBLIC_ONBOARDING_ENABLED=True, PUBLIC_BASE_URL="https://janus.test",
                          GITHUB_CLIENT_ID="client", BYOK_ENCRYPTION_KEY=Fernet.generate_key().decode())

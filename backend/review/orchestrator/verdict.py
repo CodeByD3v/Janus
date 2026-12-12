@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from difflib import unified_diff
 
-from core.observability import get_logger, metrics
-from core.orchestrator.models import ReviewerVerdict
-from core.sanitizer import redact_paths, sanitize_text, strip_fenced_tool_call_blocks
+from backend.review.orchestrator.models import ReviewerVerdict
+from backend.runtime.observability import get_logger, metrics
+from backend.runtime.sanitizer import redact_paths, sanitize_text, strip_fenced_tool_call_blocks
 
 logger = get_logger(__name__)
 

@@ -17,9 +17,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import core.path_safety as path_safety_module
-from core.config import settings as real_settings
-from core.path_safety import (
+import backend.sandbox.path_safety as path_safety_module
+from backend.runtime.config import settings as real_settings
+from backend.sandbox.path_safety import (
     looks_like_path_traversal,
     validate_repo_ref,
 )

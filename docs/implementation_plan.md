@@ -17,13 +17,13 @@ For live status and deliberate future work, see [`Roadmap.md`](Roadmap.md). For 
 
 | Phase | Implemented result | Primary implementation areas |
 |---|---|---|
-| **1. Core engine restructure** | Reviewer-first flow with `PASS`, `ISSUE_FOUND`, and `INCONCLUSIVE` verdicts; Patcher runs only for `ISSUE_FOUND`; per-round and final persistence | `core/orchestrator.py`, `storage/models.py` |
-| **2. Generic validation interface** | `janus.yaml` custom checks with backward-compatible default checks; configurable repository validation | `core/repo_config.py`, `core/validation.py`, `core/gate.py` |
-| **3. Language-agnostic prompts** | Target-language detection, generic code extraction, and prompts that do not assume Python | `core/language.py`, `core/agents.py`, `core/orchestrator.py` |
-| **4. Repository-context generalization** | Graceful non-Python behavior plus AST-derived Python callers/callees, conservative fallback matching, source-repository history fallback, and per-round test-convention retrieval | `core/repo_context.py`, `core/orchestrator.py` |
-| **5. Multi-provider LLM and BYOK** | Gemini key pooling plus provider-specific model configuration for supported LiteLLM providers; BYOK encrypted at rest and decrypted only in worker memory | `core/llm_client.py`, `core/credentials.py`, `core/config.py` |
-| **6. GitHub App and product layer** | HMAC-verified webhooks, installation registration/revocation, manual and opt-in automatic triggers, fork protection, exact-commit materialization, notifications, and tenant-scoped credentials | `api/github_app.py`, `core/github_credentials.py`, `core/github_materializer.py`, `core/notifications.py` |
-| **7. Enterprise auto-merge** | Optional SHA-pinned merge only when repository opt-in, deterministic gate, trusted branch, trusted author, and no human-review flag all pass | `core/auto_merge.py`, `core/worker.py`, `core/repo_config.py` |
+| **1. Core engine restructure** | Reviewer-first flow with `PASS`, `ISSUE_FOUND`, and `INCONCLUSIVE` verdicts; Patcher runs only for `ISSUE_FOUND`; per-round and final persistence | `backend/review/orchestrator/debate_loop.py`, `storage/models.py` |
+| **2. Generic validation interface** | `janus.yaml` custom checks with backward-compatible default checks; configurable repository validation | `backend/review/repo_config.py`, `backend/sandbox/validation.py`, `backend/sandbox/gate.py` |
+| **3. Language-agnostic prompts** | Target-language detection, generic code extraction, and prompts that do not assume Python | `backend/review/language.py`, `backend/review/agents.py`, `backend/review/orchestrator/debate_loop.py` |
+| **4. Repository-context generalization** | Graceful non-Python behavior plus AST-derived Python callers/callees, conservative fallback matching, source-repository history fallback, and per-round test-convention retrieval | `backend/knowledge/repo_context.py`, `backend/review/orchestrator/debate_loop.py` |
+| **5. Multi-provider LLM and BYOK** | Gemini key pooling plus provider-specific model configuration for supported LiteLLM providers; BYOK encrypted at rest and decrypted only in worker memory | `backend/review/llm_client.py`, `backend/accounts/credentials.py`, `backend/runtime/config.py` |
+| **6. GitHub App and product layer** | HMAC-verified webhooks, installation registration/revocation, manual and opt-in automatic triggers, fork protection, exact-commit materialization, notifications, and tenant-scoped credentials | `api/github_app.py`, `backend/github/credentials.py`, `backend/github/materializer.py`, `backend/notifications/service.py` |
+| **7. Enterprise auto-merge** | Optional SHA-pinned merge only when repository opt-in, deterministic gate, trusted branch, trusted author, and no human-review flag all pass | `backend/github/auto_merge.py`, `backend/worker/service.py`, `backend/review/repo_config.py` |
 
 ## Completed hardening and product additions
 
@@ -38,8 +38,8 @@ The post-migration hardening work is also complete and regression-tested:
 - Admin visibility provides a fail-closed `ADMIN_API_KEYS` role tier, cross-tenant non-sensitive summaries through `GET /admin/debates`, and the `/admin` operator dashboard. Tenant and admin credentials are disjoint.
 - Queue claiming is atomic, zombie sessions are swept, per-round state is persisted, and structured logs and Prometheus metrics expose operational outcomes without logging secrets.
 - Reviewer evidence is fail-closed, debate controls validate safe bounds, and telemetry exposes verdicts, evidence, repository-context availability, and max-round caps for calibration.
-- `core/calibration.py` and `scripts/reviewer_calibration_report.py` provide read-only rate summaries from saved Prometheus snapshots; thresholds remain operator-set.
-- `core/corpus_eval.py` and `scripts/evaluate_repo_context_corpus.py` provide manifest-driven evaluation over operator-supplied local repositories without cloning or fabricating benchmark data.
+- `backend/runtime/calibration.py` and `scripts/reviewer_calibration_report.py` provide read-only rate summaries from saved Prometheus snapshots; thresholds remain operator-set.
+- `backend/knowledge/corpus_eval.py` and `scripts/evaluate_repo_context_corpus.py` provide manifest-driven evaluation over operator-supplied local repositories without cloning or fabricating benchmark data.
 - Non-Python repository context masks common comments and quoted literals before conservative regex extraction, reducing obvious false caller edges without claiming compiler-grade resolution.
 - Curated Python/TypeScript/Go regression fixtures broaden local coverage without being represented as a real-repository benchmark.
 - `k8s/` provides an offline-rendered alternative with a dedicated Docker-socket worker, Docker CLI in the service image, explicit API gate isolation, immutable image wiring, and ordered `k8s/deploy.sh` migration rollout.

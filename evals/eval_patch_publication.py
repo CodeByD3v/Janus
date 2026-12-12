@@ -10,9 +10,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-import core.patch_publication as publication
+import backend.github.publication as publication
 import storage.db as database
-from core.config import settings
+from backend.runtime.config import settings
 from storage.models import Base, DebateSession, GithubWebhookDelivery, PatchPublication
 
 OLD = "a" * 40
@@ -147,21 +147,21 @@ def test_skipped_counterexample_blocks_the_published_commit(proposed, monkeypatc
 
 
 def test_published_gate_requires_container_with_readonly_checkout(tmp_path, monkeypatch):
-    import core.gate as gate
+    from backend.sandbox import commands
 
     calls = []
 
     def run(args, **kwargs):
         calls.append(args)
-        return gate.subprocess.CompletedProcess(args, 0, "", "")
+        return commands.subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(gate.subprocess, "run", run)
-    with gate.immutable_workspace():
-        monkeypatch.setattr(gate, "settings", replace(settings, USE_CONTAINERIZED_GATE=False))
-        assert gate._run(["pytest"], tmp_path)[0] != 0
+    monkeypatch.setattr(commands.subprocess, "run", run)
+    with commands.immutable_workspace():
+        monkeypatch.setattr(commands, "settings", replace(settings, USE_CONTAINERIZED_GATE=False))
+        assert commands._run(["pytest"], tmp_path)[0] != 0
         assert calls == []
-        monkeypatch.setattr(gate, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
-        assert gate._run(["pytest"], tmp_path)[0] == 0
+        monkeypatch.setattr(commands, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
+        assert commands._run(["pytest"], tmp_path)[0] == 0
     docker = calls[-1]
     assert docker[docker.index("--mount") + 1].endswith(",readonly")
 
@@ -182,16 +182,17 @@ def test_capture_excludes_unrelated_changes_and_existing_tests(tmp_path):
 
 @pytest.mark.parametrize("validated", [True, False])
 def test_worker_only_merges_the_validated_published_sha(proposed, monkeypatch, validated):
-    import core.auto_merge as auto_merge
-    import core.github_materializer as materializer
-    import core.notifications as notifications
-    import core.orchestrator as orchestrator
-    import core.worker as worker
-    from core.orchestrator.models import DebateResult, RoundLog
+    import backend.github.auto_merge as auto_merge
+    import backend.github.materializer as materializer
+    import backend.notifications.service as notifications
+    import backend.review.orchestrator as orchestrator
+    import backend.worker.service as worker
+    from backend.review.orchestrator.models import DebateResult, RoundLog
+    from backend.worker import debates
 
     with database.get_session() as db:
         db.query(GithubWebhookDelivery).update({"auto_merge_allowed": True})
-    monkeypatch.setattr(worker, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
+    monkeypatch.setattr(debates, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
     monkeypatch.setattr(materializer, "materialize_github_repo", lambda *a, **k: proposed)
     monkeypatch.setattr(materializer, "cleanup_materialized_repo", lambda *a: None)
     result = DebateResult(merged=True, reviewer_verdict="PASS", proposed_files={"a.py": "Zml4ZWQK"},
@@ -221,11 +222,12 @@ def test_worker_only_merges_the_validated_published_sha(proposed, monkeypatch, v
 
 @pytest.mark.parametrize("inconclusive", [False, True])
 def test_worker_distinguishes_failed_gate_from_inconclusive_review(proposed, monkeypatch, inconclusive):
-    import core.github_materializer as materializer
-    import core.notifications as notifications
-    import core.orchestrator as orchestrator
-    import core.worker as worker
-    from core.orchestrator.models import DebateResult, RoundLog
+    import backend.github.materializer as materializer
+    import backend.notifications.service as notifications
+    import backend.review.orchestrator as orchestrator
+    import backend.worker.service as worker
+    from backend.review.orchestrator.models import DebateResult, RoundLog
+    from backend.worker import debates
 
     verdict = "INCONCLUSIVE" if inconclusive else "PASS"
     gate = None if inconclusive else {"passed": False, "checks": [{"check": "tests", "passed": False}]}
@@ -233,7 +235,7 @@ def test_worker_distinguishes_failed_gate_from_inconclusive_review(proposed, mon
                           rounds=[RoundLog(0, "", "review", {}, reviewer_verdict=verdict)], final_gate=gate)
     with database.get_session() as db:
         db.get(DebateSession, "debate").merged = False
-    monkeypatch.setattr(worker, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
+    monkeypatch.setattr(debates, "settings", replace(settings, USE_CONTAINERIZED_GATE=True))
     monkeypatch.setattr(materializer, "materialize_github_repo", lambda *a, **k: proposed)
     monkeypatch.setattr(materializer, "cleanup_materialized_repo", lambda *a: None)
 
@@ -243,8 +245,8 @@ def test_worker_distinguishes_failed_gate_from_inconclusive_review(proposed, mon
     monkeypatch.setattr(orchestrator, "run_debate", debate)
     reviews = []
     monkeypatch.setattr(notifications, "submit_github_pr_review", lambda *a, **k: reviews.append(k["event"]) or True)
-    import api.github_app as github_app
+    from backend.github import statuses
 
-    monkeypatch.setattr(github_app, "post_commit_status", lambda **kwargs: True)
+    monkeypatch.setattr(statuses, "post_commit_status", lambda **kwargs: True)
     asyncio.run(worker.Worker()._run_debate("debate"))
     assert reviews == (["COMMENT"] if inconclusive else ["REQUEST_CHANGES"])
